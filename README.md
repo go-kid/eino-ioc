@@ -26,7 +26,7 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `session` | Session history loading: `kernel.SessionEventStore` (event log), `session.JSONLStore` / `session.InMemoryStore`, `session.Plugin` runtime plugin, `ReplayMessages` / `LoadMessages` helpers |
 | `contextmeter` | Shared context-window meter: `eino.context.window` (default 300000), `Snapshot{Window, Used, Remaining, UsedPercent}`; optional `Estimator` in code |
 | `prompt` | `prompt.Static` appends stable text/file to the instruction at the prompt start; `prompt.Dynamic` appends a Go-templated `<dynamic_context>` message to the model-input tail via `WrapModel` (never persisted) |
-| `compact` | Middleware + `compact_context(handoff)` tool: 70% soft hint, 90% forced compaction, next-model-node state replacement, `messages_replaced` persistence, user transcript, `Auditor` reports; internal tool events marked `kernel.Event.Internal` |
+| `compact` | Middleware + always-present `compact_context(handoff)` tool: 70% soft tail hint, 90% forced compaction, next-model-node state replacement, `messages_replaced` persistence, user transcript, `Auditor` reports; internal tool events marked `kernel.Event.Internal` |
 
 Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
@@ -304,8 +304,9 @@ eino:
 - `prompt.Static`: appends stable `text`/`file` content to `runCtx.Instruction` in `BeforeAgent`. Stable content stays at the prompt start, so it does not invalidate prefix caches between calls.
 - `prompt.Dynamic`: wraps the model (`WrapModel`) and appends a new `<dynamic_context>` message to the **tail** of each model input, after system, history and the current user/tool message. The original slice and agent state are not modified and the block is never stored in session history, so prefix caching keeps the stable prefix and only the suffix varies. Template data is `prompt.DynamicData{Now, contextmeter.Snapshot}`.
 - `compact.Component`: before each model node it measures `state.Messages + state.ToolInfos`:
-  - below `soft_threshold`: `compact_context` is hidden from the model tool list
-  - at/above `soft_threshold`: the tool is exposed and a hidden tail notice says the model **may** call `compact_context(handoff)` before the hard threshold
+  - `compact_context` is added once in `BeforeAgent` and stays in the tool list from the first call on; the tool list never changes, so the tool-definition prefix remains cacheable
+  - below `soft_threshold`: no compaction notice is injected
+  - at/above `soft_threshold`: a hidden tail notice says the model **may** call `compact_context(handoff)` before the hard threshold
   - at/above `hard_threshold`: a hidden tail notice says the model **must** call `compact_context(handoff)` now
   - the model calls `compact_context(handoff=...)`; before the **next model node in the same ReAct loop**, state.Messages becomes `[system prefix] + [one compacted user message]` containing the handoff and (by default) all user messages verbatim; `session.Plugin` persists a `messages_replaced` event through `session.ReplaceHistory`. The next top-level run also starts from it.
   - the compacted context message stores the full user transcript in its `Extra` (`eino_ioc_user_messages`) so later compactions keep all user messages without nesting the previous combined prompt.

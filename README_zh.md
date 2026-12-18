@@ -26,7 +26,7 @@
 | `session` | Session 历史加载：`kernel.SessionEventStore` 事件日志、`session.JSONLStore` / `session.InMemoryStore`、`session.Plugin` runtime 插件、`ReplayMessages` / `LoadMessages` 辅助函数 |
 | `contextmeter` | 共享上下文窗口计量：`eino.context.window`（默认 300000）、`Snapshot{Window, Used, Remaining, UsedPercent}`；代码可替换 `Estimator` |
 | `prompt` | `prompt.Static` 把稳定 text/file 追加到提示词开头的 instruction；`prompt.Dynamic` 通过 `WrapModel` 把 Go 模板生成的 `<dynamic_context>` 消息追到模型输入尾部（永不落库） |
-| `compact` | middleware + `compact_context(handoff)` 工具：70% 软提示、90% 强制压缩、下一模型节点替换 state、`messages_replaced` 持久化、用户消息转录、`Auditor` 审计；内部 tool 事件标 `kernel.Event.Internal` |
+| `compact` | middleware + 始终可见的 `compact_context(handoff)` 工具：70% 软提示、90% 强制压缩、下一模型节点替换 state、`messages_replaced` 持久化、用户消息转录、`Auditor` 审计；内部 tool 事件标 `kernel.Event.Internal` |
 
 需要 Go 1.22+（agenticopenai 要求 Go 1.22）；实测于 `eino v0.9.24`、`eino-ext/components/model/agenticopenai v0.2.5`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
@@ -241,8 +241,9 @@ eino:
 - `prompt.Static`：在 `BeforeAgent` 把稳定 `text`/`file` 追加到 `runCtx.Instruction`。稳定内容位于提示词最开头，调用之间不会破坏前缀缓存。
 - `prompt.Dynamic`：通过 `WrapModel` 包装模型，每次调用把新的 `<dynamic_context>` 消息追加到模型输入**最尾部**（system、历史、当前 user/tool 消息之后）。不修改原切片和 agent state，不写入 session 历史，因此稳定前缀可缓存、只有尾部变化。模板数据是 `prompt.DynamicData{Now, contextmeter.Snapshot}`。
 - `compact.Component`：每个模型节点前测量 `state.Messages + state.ToolInfos`：
-  - 低于 `soft_threshold`：模型工具列表里不暴露 `compact_context`
-  - 达到 `soft_threshold`：暴露工具，并用隐藏尾部提示告诉模型可在硬阈值前**主动调用** `compact_context(handoff)`
+  - `compact_context` 在 `BeforeAgent` 注册一次后从首次调用起始终留在工具列表中，工具列表永不变化，工具定义前缀可稳定命中缓存
+  - 低于 `soft_threshold`：不注入任何压缩提示
+  - 达到 `soft_threshold`：用隐藏尾部提示告诉模型可在硬阈值前**主动调用** `compact_context(handoff)`
   - 达到 `hard_threshold`：隐藏尾部提示要求模型**必须立即调用** `compact_context(handoff)`
   - 模型调用 `compact_context(handoff=...)` 后，在同一个 ReAct loop 的**下一个模型节点之前**，`state.Messages` 变成 `[system 前缀] + [一条压缩后的 user 消息]`，其中包含交接文档及（默认）所有用户消息原文；`session.Plugin` 通过 `session.ReplaceHistory` 写 `messages_replaced` 事件，下一次顶层 run 也从它开始
   - 压缩后的 user 消息把完整用户消息转录保存在 `Extra`（`eino_ioc_user_messages`），之后再次压缩仍能保留所有用户消息，而不会嵌套上一次的组合提示词

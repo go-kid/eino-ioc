@@ -204,6 +204,10 @@ the skill tool and inline/fork execution. eino-ioc adds the plugin wiring:
 
 Prompt placement is deliberate: stable content belongs at the start (cheap for prefix
 caching), volatile content belongs at the tail and must never enter state/history.
+For the same reason `compact_context` is registered once in `BeforeAgent` and stays in
+the tool list from the first call: adding/removing a tool at 70% would change the
+prompt/tools prefix exactly when a large history makes KV-cache reuse most valuable.
+Only the hidden tail notice changes at the thresholds.
 
 | Layer | Component | Hook | Persistence / cache effect |
 |---|---|---|---|
@@ -253,7 +257,7 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | `skill` | Eino official skill middleware integration: `DirBackend` scans local `<dir>/*/SKILL.md`; `RemoteBackend` adapts an HTTP central prompt repository (JSON list/get, headers/auth, `ListPath`/`GetPath`); `Component` implements typed `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` using an injected `skill.Backend` or `eino.skill.dirs`; optional `AgentHub` / `ModelHub`; `NewTyped` remains Eino's implementation |
 | `contextmeter` | shared context-window meter: `Meter{Window, Cfg, Estimate}`, config prefix `eino.context` (`window` default 300000), `Snapshot{Window, Used, Remaining, UsedPercent}`; default estimator = rough JSON bytes/4; injectable `Estimator` |
 | `prompt` | `prompt.Static` (BeforeAgent appends stable text/file to instruction); `prompt.Dynamic` (WrapModel appends a Go-templated `<dynamic_context>` tail message for each call; template data `DynamicData{Now, Snapshot}`; never persisted) |
-| `compact` | `compact.Component` typed middleware + `compact_context(handoff)` tool: thresholds 70/90, hidden tail notices, next-model-node `state.Messages` replacement, `session.ReplaceHistory`, verbatim user transcript stored in `Extra`, `Auditor`/`Report` audit; raw tool events marked `Internal` |
+| `compact` | `compact.Component` typed middleware + always-present `compact_context(handoff)` tool: thresholds 70/90, hidden tail notices, next-model-node `state.Messages` replacement, `session.ReplaceHistory`, verbatim user transcript stored in `Extra`, `Auditor`/`Report` audit; raw tool events marked `Internal` |
 | `stream` | typed layer: `Normalize(kernel.Event) []stream.Event` (skips `Event.Internal`); `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |

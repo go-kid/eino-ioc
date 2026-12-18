@@ -1,10 +1,12 @@
 // Package compact implements context-window compaction as an Eino
 // ChatModelAgent middleware.
 //
-// At the soft threshold (default 70%) the compact_context tool becomes visible
-// and a dynamic notice tells the model it may call it; at the hard threshold
-// (default 90%) a hidden notice requires the model to call it. The tool takes
-// the handoff document as its argument. Before the next model node, the
+// compact_context is registered once in BeforeAgent and is always present in the
+// model's tool list, so tool definitions never change between calls and the
+// cached prompt/tools prefix stays stable. At the soft threshold (default 70%)
+// a tail notice tells the model it may call the tool; at the hard threshold
+// (default 90%) a tail notice requires it. The tool takes the handoff document
+// as its argument. Before the next model node, the
 // middleware replaces state.Messages with the handoff (+ a verbatim transcript
 // of user messages by default) and signals session.Plugin to persist one
 // messages_replaced event. This all happens inside the same ReAct loop.
@@ -106,7 +108,6 @@ type Component struct {
 	cfg         resolvedConfig
 	meter       *contextmeter.Meter
 	tool        tool.InvokableTool
-	toolInfo    *schema.ToolInfo
 	initialized bool
 }
 
@@ -257,19 +258,14 @@ func (c *Component) AfterPropertiesSet() error {
 		return err
 	}
 	t, err := utils.InferTool(c.cfg.toolName,
-		"Save a handoff document for context compaction. Call only when instructed by the context budget notice or when the context is getting full. The handoff replaces the earlier conversation before the next model call.",
+		"Save a handoff document for context compaction. Call only when the context budget notice explicitly tells you to compact or permits proactive compaction; do not call it during normal work. The handoff replaces the earlier conversation before the next model call.",
 		func(ctx context.Context, in *compactInput) (string, error) {
 			return c.handleCompactTool(ctx, in)
 		})
 	if err != nil {
 		return fmt.Errorf("compact: build tool: %w", err)
 	}
-	info, err := t.Info(context.Background())
-	if err != nil {
-		return fmt.Errorf("compact: tool info: %w", err)
-	}
 	c.tool = t
-	c.toolInfo = info
 	c.initialized = true
 	return nil
 }
@@ -337,15 +333,16 @@ func (c *Component) BeforeModelRewriteState(ctx context.Context, state *adk.Type
 		c.emitAudit(ctx, report)
 		snap := c.meter.Snapshot(state.Messages, state.ToolInfos)
 		st.setSnapshot(snap)
-		state.ToolInfos = c.withToolVisibility(state.ToolInfos, false)
 		return ctx, state, nil
 	}
 
 	snap := c.meter.Snapshot(state.Messages, state.ToolInfos)
 	st.setSnapshot(snap)
 	compacted := st.isCompacted()
-	visible := !compacted && snap.Ratio() >= c.cfg.soft
-	state.ToolInfos = c.withToolVisibility(state.ToolInfos, visible)
+	// compact_context is added once in BeforeAgent and is never removed from the
+	// tool list. Keeping the tool list identical for every call preserves the
+	// stable prompt/tools prefix for KV-cache reuse; only the tail context
+	// budget notice changes at the thresholds.
 	switch {
 	case compacted:
 		st.setNotice("", false)
@@ -394,28 +391,6 @@ func (m *noticeModel) Generate(ctx context.Context, in []*schema.AgenticMessage,
 
 func (m *noticeModel) Stream(ctx context.Context, in []*schema.AgenticMessage, opts ...model.Option) (*schema.StreamReader[*schema.AgenticMessage], error) {
 	return m.next.Stream(ctx, m.withNotice(ctx, in), opts...)
-}
-
-func (c *Component) withToolVisibility(infos []*schema.ToolInfo, visible bool) []*schema.ToolInfo {
-	out := make([]*schema.ToolInfo, 0, len(infos)+1)
-	found := false
-	for _, ti := range infos {
-		if ti == nil {
-			continue
-		}
-		if ti.Name == c.cfg.toolName {
-			found = true
-			if visible {
-				out = append(out, ti)
-			}
-			continue
-		}
-		out = append(out, ti)
-	}
-	if visible && !found && c.toolInfo != nil {
-		out = append(out, c.toolInfo)
-	}
-	return out
 }
 
 func (c *Component) softNotice(snap contextmeter.Snapshot) string {

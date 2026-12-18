@@ -214,8 +214,11 @@ func TestCompactHardThresholdReplacesStateAndPersists(t *testing.T) {
 	if strings.Contains(compactedText, "hard limit") || strings.Contains(compactedText, "final answer") {
 		t.Fatalf("compacted text leaked notice or final answer: %q", compactedText)
 	}
-	if contains(toolNames[1], "compact_context") {
-		t.Fatalf("second call should hide compact_context after compaction: %v", toolNames[1])
+	if !contains(toolNames[1], "compact_context") {
+		t.Fatalf("second call must keep compact_context visible for a stable tool prefix: %v", toolNames[1])
+	}
+	if strings.Join(toolNames[0], ",") != strings.Join(toolNames[1], ",") {
+		t.Fatalf("tool list changed between calls: %v -> %v", toolNames[0], toolNames[1])
 	}
 
 	// The raw stream still carries compact_context call/result messages for
@@ -377,8 +380,8 @@ func TestCompactSoftThresholdProactiveToolAndNoUserTranscript(t *testing.T) {
 	if strings.Contains(text, "hello soft request") || strings.Contains(text, "User messages (verbatim") {
 		t.Fatalf("include_user_messages=false should omit transcript from prompt: %q", text)
 	}
-	if contains(toolNames[1], "compact_context") {
-		t.Fatalf("second call should hide compact_context: %v", toolNames[1])
+	if !contains(toolNames[1], "compact_context") {
+		t.Fatalf("second call must keep compact_context visible: %v", toolNames[1])
 	}
 	if len(auditor.reports) != 1 {
 		t.Fatalf("audit reports = %d, want 1", len(auditor.reports))
@@ -393,5 +396,48 @@ func TestCompactSoftThresholdProactiveToolAndNoUserTranscript(t *testing.T) {
 	}
 	if len(history) != 2 || history[0].Extra["eino_ioc_compacted"] != true || textOf(history[1]) != "soft final answer" {
 		t.Fatalf("history = %+v", history)
+	}
+}
+
+func TestCompactToolVisibleBelowSoftThreshold(t *testing.T) {
+	ctx := context.Background()
+	model := &scriptedModel{responses: []*schema.AgenticMessage{assistantText("low-usage answer")}}
+	meter := &contextmeter.Meter{Window: 1000, Estimate: func([]*schema.AgenticMessage, []*schema.ToolInfo) int { return 200 }}
+	auditor := &recordingAuditor{}
+	store, err := session.NewJSONLStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &compactHost{}
+	cfg := "eino:\n  loop:\n    agent_name: compact-low\n    instruction: Base low instruction.\n"
+	a, err := ioc.Run(
+		app.SetComponents(host, model, meter, &compact.Component{}, &session.Plugin{}, store, auditor, &adkchat.Loop{}),
+		app.SetConfigLoader(loader.NewRawLoader([]byte(cfg))),
+	)
+	if err != nil {
+		t.Fatalf("ioc.Run: %v", err)
+	}
+	defer a.Close()
+	if err := host.Runtime.Run(ctx, &kernel.Request{SessionID: "s3", Messages: []*schema.AgenticMessage{schema.UserAgenticMessage("hello low")}}, func(kernel.Event) error { return nil }); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(model.calls) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(model.calls))
+	}
+	if !contains(model.toolNames[0], "compact_context") {
+		t.Fatalf("compact_context must be visible below the soft threshold: %v", model.toolNames[0])
+	}
+	if prompt := allText(model.calls[0]); strings.Contains(prompt, "Context budget:") {
+		t.Fatalf("no compaction notice expected below soft threshold: %q", prompt)
+	}
+	if len(auditor.reports) != 0 {
+		t.Fatalf("audit reports = %d, want 0", len(auditor.reports))
+	}
+	history, err := session.LoadMessages(ctx, store, "s3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || textOf(history[0]) != "hello low" || textOf(history[1]) != "low-usage answer" {
+		t.Fatalf("history = %q", promptTexts(history))
 	}
 }
