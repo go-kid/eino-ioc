@@ -37,7 +37,7 @@ The contracts live in `github.com/go-kid/eino-ioc/kernel`:
 | Object | Meaning |
 |---|---|
 | `kernel.Request` | `ID`, `SessionID`, `Messages []*schema.AgenticMessage`, `Stream`, `Metadata` |
-| `kernel.Event` | `Type` (`message` / `done`), `AgentName`, `Role` (`schema.AgenticRoleType`), `Message *schema.AgenticMessage`, `Usage`, `StreamID` (groups streaming chunks), `Data` |
+| `kernel.Event` | `Type` (`message` / `done`), `AgentName`, `Role` (`schema.AgenticRoleType`), `Message *schema.AgenticMessage`, `Usage`, `StreamID` (groups streaming chunks), `Internal` (framework-internal traffic hidden by stream/callback), `Data` |
 | `kernel.Runtime` | `Run(ctx, *Request, EmitFunc) error` |
 | `kernel.Loop` | `Name() string` + `Build(ctx) (Runtime, error)` — build-time agent-loop plugin seam |
 | `kernel.Channel` | `Name() string` + `Serve(ctx, Runtime) error` |
@@ -200,6 +200,45 @@ the skill tool and inline/fork execution. eino-ioc adds the plugin wiring:
   `TypedChatModelAgentConfig.Handlers`; ioc injects `[]skill.Component` there.
   This is a general Eino middleware seam, not skill-specific.
 
+## Prompt layering and context compaction
+
+Prompt placement is deliberate: stable content belongs at the start (cheap for prefix
+caching), volatile content belongs at the tail and must never enter state/history.
+
+| Layer | Component | Hook | Persistence / cache effect |
+|---|---|---|---|
+| Stable prompt | `prompt.Static` | `BeforeAgent` → `runCtx.Instruction` | part of the system instruction; stable prefix |
+| Dynamic prompt | `prompt.Dynamic` | `WrapModel` appends a `<dynamic_context>` message to a copy of the call input | tail-only; not in state or session; template data `Now` + contextmeter `Snapshot` |
+| Compaction notices | `compact.Component` | `BeforeModelRewriteState` + `WrapModel` | ephemeral tail notices at 70%/90%; never persisted |
+
+`compact_context(handoff)` is the single compaction entry point for both proactive
+(model calls it after the 70% hint) and forced (90% hard notice) paths. The handoff
+is the tool argument. After the tool result, before the **next model node in the same
+ReAct loop**, `compact` swaps `state.Messages` to `[system prefix] + [compacted user
+message]` and calls `session.ReplaceHistory` with the compacted conversation. The
+compacted message contains the handoff and, by default (`include_user_messages`),
+every user message verbatim; the original user messages are also stored in the
+message `Extra` (`eino_ioc_user_messages`) so later compactions preserve them without
+nesting previous compacted prompts. With `IncludeUserMessages=false` the model-visible
+message contains only the handoff, while the audit report still carries the transcript.
+
+`session.Plugin` drains pending replacement requests at each emitted event, appends a
+`messages_replaced` session event, and resets its output collector so pre-compaction
+outputs (including compact_context call/result messages) are not persisted. The final
+answer generated after compaction is persisted after the replacement. Without a
+session plugin, state is still replaced for the remainder of the current ReAct loop,
+but there is no cross-run persistence.
+
+`compact.Auditor` is the audit seam: it receives a `Report` with trigger, handoff,
+verbatim user transcript, window/used tokens, percent and replaced-message count;
+`SessionID` is filled from `session.SessionIDFromContext`. Handoff is user-invisible by
+default: `adkruntime` marks tool call/result events for `InternalTools` (default
+`compact_context`) as `Event.Internal`; `stream`/`callback` skip them while raw events
+and `kernel.Observer` still see them for trace. If `compact.tool_name` changes, add it
+to `eino.loop.internal_tools`. The threshold behavior depends on the model following
+the hard notice; the default estimator is heuristic (`JSON bytes / 4`), not a provider
+tokenizer.
+
 ## What is implemented (v0.2 scaffold)
 
 The generic `effect`, `events` and `assembly` packages were promoted into go-kid/ioc and removed from this module. Import them from `github.com/go-kid/ioc/ext/...`; ioc is pinned to `v1.6.5-0.20261218161138-bff29b77312b`. Their tests now live in the ioc repository.
@@ -207,13 +246,16 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | Package | Contents |
 |---|---|
 | `kernel` | `Request`, `Event` (with `StreamID`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
-| `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming})`, `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
-| `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage], Config *Config}` with config prefix `eino.loop`; `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
+| `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming, InternalTools})`, `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`, marking tool call/result events for `InternalTools` as `Event.Internal`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
+| `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage], Config *Config}` with config prefix `eino.loop` (`internal_tools` defaults to `[compact_context]`); `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
 | `skill` | Eino official skill middleware integration: `DirBackend` scans local `<dir>/*/SKILL.md`; `RemoteBackend` adapts an HTTP central prompt repository (JSON list/get, headers/auth, `ListPath`/`GetPath`); `Component` implements typed `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` using an injected `skill.Backend` or `eino.skill.dirs`; optional `AgentHub` / `ModelHub`; `NewTyped` remains Eino's implementation |
-| `stream` | typed layer: `Normalize(kernel.Event) []stream.Event`; `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
+| `contextmeter` | shared context-window meter: `Meter{Window, Cfg, Estimate}`, config prefix `eino.context` (`window` default 300000), `Snapshot{Window, Used, Remaining, UsedPercent}`; default estimator = rough JSON bytes/4; injectable `Estimator` |
+| `prompt` | `prompt.Static` (BeforeAgent appends stable text/file to instruction); `prompt.Dynamic` (WrapModel appends a Go-templated `<dynamic_context>` tail message for each call; template data `DynamicData{Now, Snapshot}`; never persisted) |
+| `compact` | `compact.Component` typed middleware + `compact_context(handoff)` tool: thresholds 70/90, hidden tail notices, next-model-node `state.Messages` replacement, `session.ReplaceHistory`, verbatim user transcript stored in `Extra`, `Auditor`/`Report` audit; raw tool events marked `Internal` |
+| `stream` | typed layer: `Normalize(kernel.Event) []stream.Event` (skips `Event.Internal`); `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
-| `session` | `SessionEventStore` contract implementation: `JSONLStore` (append-only JSONL file plugin), `InMemoryStore`, `SelectEvents`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`) |
+| `session` | `SessionEventStore` contract implementation: `JSONLStore` (append-only JSONL file plugin), `InMemoryStore`, `SelectEvents`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`; `ReplaceHistory(ctx, messages)` lets in-loop middleware (compact) persist a `messages_replaced` event and discards pre-replacement outputs) |
 | `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` and ioc closes it with the app. |
 | `ioc/ext/events` (promoted to ioc) | Typed dispatchers: `Event[T]`, `Waterfall[T]`, `Bail[T,R]`, `Serial[T,R]`; registrations return disposers. |
 | `ioc/ext/assembly` (promoted to ioc) | `Bundle` → `Profile` → `Patch` layering; YAML `ParseBundle`/`ParsePatch`; `Build(ctx, lines, factories)` → `[]any` for `app.SetComponents`. |
@@ -225,7 +267,9 @@ rejection, adkchat loop plugin injection/Build, stream normalization/aggregation
 callback dispatch/error stop, observer plugin hooks, session replay, stores,
 history load/save, streaming aggregation, compaction and ioc wiring, skill
 backend parsing, RemoteBackend HTTP list/get/auth, and skill middleware
-prompt/tool injection via adkchat;
+prompt/tool injection via adkchat, prompt Static/Dynamic tail placement, contextmeter
+snapshots, compact 70/90 thresholds, total handoff/user-transcript state
+replacement, session persistence, auditor reports and Internal event filtering;
 effect/events/assembly cases live in the ioc repo.
 
 ## Non-goals for now
@@ -234,7 +278,7 @@ effect/events/assembly cases live in the ioc repo.
   checkpointing: that is Eino/eino-ext.
 - No concrete HTTP/WeChat/DingTalk channel yet. The channel contract is ready so
   these can be separate packages/plugins.
-- No `Compactor` implementation or observer sink yet; `session` has built-in in-memory and single-process file stores only (no database / multi-process backend).
+- No provider-exact tokenizer or observer sink yet; session has built-in in-memory and single-process file stores only (no database / multi-process backend). Compaction is implemented inside the ReAct loop (`compact`), not as an out-of-band summarization service.
 - No classic `*schema.Message` / `model.BaseChatModel` compatibility; the model path is agentic-only.
 
 ## v0.2 roadmap (remaining)
@@ -242,15 +286,14 @@ effect/events/assembly cases live in the ioc repo.
 1. `channel/http`: protocol adapters for OpenAI `/chat/completions`,
    `/responses`, Anthropic `/messages` and a custom endpoint; SSE pass-through
    from `kernel.Event`.
-2. `Compactor` implementation (for example token-threshold compaction) and
-   additional durable session backends; session loading and the event-store
-   subset already live in `session`.
+2. Additional durable session backends; session loading, the event-store subset
+   and in-loop threshold compaction already live in `session` / `compact`.
 3. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
 4. Channel adapters for WeChat Work / DingTalk.
 5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), and the HTTP `skill.RemoteBackend`.
+Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), the HTTP `skill.RemoteBackend`, plus `contextmeter`, stable/dynamic prompt plugins and the in-loop `compact` plugin with audit and internal-event filtering.
 
 Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
@@ -267,6 +310,13 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
   `kernel.RuntimePlugin`.
 - Loop plugins build a runtime; channels and runtime plugins never construct
   models or loops directly.
+- Stable prompt content goes in `Instruction`; volatile prompts/notices must be
+  appended to a copy at the model-input tail via `WrapModel`, never written into
+  state or session history.
+- Compaction replaces state only at the next model node after an explicit handoff
+  tool call; persistence goes through `session.ReplaceHistory` so old events stay
+  append-only. Internal framework tools must be listed in `internal_tools` so
+  `Event.Internal` hides them from default renderers.
 - The raw `kernel.Event` stream stays the source of truth; `stream` and `callback`
   are opt-in convenience layers, not replacements.
 - Observers are read-only taps; renderers/transport writers belong in a channel or

@@ -24,6 +24,9 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `callback` | Thin callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` — a `kernel.RuntimePlugin` that invokes `kernel.Observer` (`OnRunStart` / `OnEvent` / `OnRunEnd`) around each Run |
 | `session` | Session history loading: `kernel.SessionEventStore` (event log), `session.JSONLStore` / `session.InMemoryStore`, `session.Plugin` runtime plugin, `ReplayMessages` / `LoadMessages` helpers |
+| `contextmeter` | Shared context-window meter: `eino.context.window` (default 300000), `Snapshot{Window, Used, Remaining, UsedPercent}`; optional `Estimator` in code |
+| `prompt` | `prompt.Static` appends stable text/file to the instruction at the prompt start; `prompt.Dynamic` appends a Go-templated `<dynamic_context>` message to the model-input tail via `WrapModel` (never persisted) |
+| `compact` | Middleware + `compact_context(handoff)` tool: 70% soft hint, 90% forced compaction, next-model-node state replacement, `messages_replaced` persistence, user transcript, `Auditor` reports; internal tool events marked `kernel.Event.Internal` |
 
 Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
@@ -270,6 +273,45 @@ func (MyBackend) Get(ctx context.Context, name string) (skill.Skill, error) { ..
 
 Skills default to inline mode. For `fork` / `fork_with_context` skills inject `AgentHub` and `ModelHub`. The skill content receives its absolute `BaseDirectory`; add Eino filesystem middleware as another handler if the agent should read supporting files or run scripts.
 
+## Prompts, context metering and compaction
+
+`contextmeter.Meter` is a shared regular ioc component; `prompt.*` and `compact.Component` are typed middleware/handler components. Register them and ioc wires the middleware into `adkchat.Loop.Handlers` and injects the shared meter.
+
+```yaml
+eino:
+  context:
+    window: 300000              # default 300k
+  prompt:
+    static:
+      text: |
+        You are a concise assistant with stable project rules.
+      # file: ./prompts/stable.md  # optional; appended after text
+    dynamic:
+      role: user                # or system; default user
+      text: |
+        Current time: {{ .Now.Format "2006-01-02 15:04:05 MST" }}
+        Context window: {{ .Used }}/{{ .Window }} tokens ({{ printf "%.1f" .UsedPercent }}%), {{ .Remaining }} remaining
+  compact:
+    soft_threshold: 70          # fraction 0.70 or percent 70; default 0.70
+    hard_threshold: 90          # default 0.90
+    include_user_messages: true # true = handoff + verbatim user transcript; false = pure handoff
+    tool_name: compact_context
+  loop:
+    internal_tools: [compact_context] # default; hidden from stream/callback
+```
+
+- `contextmeter.Meter`: one shared window for thresholds and dynamic prompt values. `Snapshot` has `Window`, `Used`, `Remaining`, `UsedPercent`; the default estimator is a rough JSON-byte/4 heuristic (CJK over-estimates; replace `Estimator` in code if exact tokenization matters). Register `&contextmeter.Meter{}` to use `eino.context.window`.
+- `prompt.Static`: appends stable `text`/`file` content to `runCtx.Instruction` in `BeforeAgent`. Stable content stays at the prompt start, so it does not invalidate prefix caches between calls.
+- `prompt.Dynamic`: wraps the model (`WrapModel`) and appends a new `<dynamic_context>` message to the **tail** of each model input, after system, history and the current user/tool message. The original slice and agent state are not modified and the block is never stored in session history, so prefix caching keeps the stable prefix and only the suffix varies. Template data is `prompt.DynamicData{Now, contextmeter.Snapshot}`.
+- `compact.Component`: before each model node it measures `state.Messages + state.ToolInfos`:
+  - below `soft_threshold`: `compact_context` is hidden from the model tool list
+  - at/above `soft_threshold`: the tool is exposed and a hidden tail notice says the model **may** call `compact_context(handoff)` before the hard threshold
+  - at/above `hard_threshold`: a hidden tail notice says the model **must** call `compact_context(handoff)` now
+  - the model calls `compact_context(handoff=...)`; before the **next model node in the same ReAct loop**, state.Messages becomes `[system prefix] + [one compacted user message]` containing the handoff and (by default) all user messages verbatim; `session.Plugin` persists a `messages_replaced` event through `session.ReplaceHistory`. The next top-level run also starts from it.
+  - the compacted context message stores the full user transcript in its `Extra` (`eino_ioc_user_messages`) so later compactions keep all user messages without nesting the previous combined prompt.
+
+`compact.Auditor` (or `compact.AuditorFunc`) receives `compact.Report{SessionID, Trigger, Handoff, UserTranscript, WindowTokens, UsedTokens, UsedPercent, ReplacedMessages, Timestamp}` after a handoff is applied. Register auditor components in `compact.Component.Auditors` for logs/trace. Handoff is user-invisible by default: compact tool call/result events are `kernel.Event.Internal` (raw stream and `kernel.Observer` still see them; `stream`/`callback` skip them). Without `session.Plugin`, state still compacts in the current ReAct loop, but `messages_replaced` is not persisted across top-level runs.
+
 ## Session loading (`session`)
 
 Session loading follows the shape of Eino ADK's unreleased 0.10 session contract (inspected at `v0.10.0-alpha.35`): an append-only typed event log plus replay. eino-ioc implements the subset needed for message history:
@@ -314,6 +356,8 @@ store, _ := session.NewJSONLStore("./sessions")
 - `reasoning_effort` is passed through as an `ExtraFields` top-level field; provider-specific values are not validated.
 - For agentic messages, `TypedMessageVariant.AgenticRole` carries the role; tool calls/results are content blocks, so there is no separate `ToolName` on `kernel.Event`.
 - The budget is a soft cap between calls; it is not a request timeout.
+- Context usage is an estimate (`JSON bytes / 4` by default), not the provider tokenizer; dynamic prompts/compaction are threshold hints and can occasionally fire early/late. The compact flow assumes the model honors the forced `compact_context(handoff)` instruction at the hard threshold.
+- `compact_context` is internal by default via `eino.loop.internal_tools`; if you change `eino.compact.tool_name`, add that name to `internal_tools` so the internal tool events stay hidden.
 - `session.JSONLStore` is single-process only (no cross-process lock or file locking). A crash can leave a partial trailing line; `LoadEvents` reports malformed lines with their line number for inspection/truncation. The session plugin implements only message / messages_replaced events, not upstream rollback, branching or other event kinds.
 - The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.AgenticModel` interface.
 

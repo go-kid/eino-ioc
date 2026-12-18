@@ -24,6 +24,9 @@
 | `callback` | 回调薄封装：`callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` —— `kernel.RuntimePlugin`，每次 Run 调用 `kernel.Observer` 的 `OnRunStart` / `OnEvent` / `OnRunEnd` |
 | `session` | Session 历史加载：`kernel.SessionEventStore` 事件日志、`session.JSONLStore` / `session.InMemoryStore`、`session.Plugin` runtime 插件、`ReplayMessages` / `LoadMessages` 辅助函数 |
+| `contextmeter` | 共享上下文窗口计量：`eino.context.window`（默认 300000）、`Snapshot{Window, Used, Remaining, UsedPercent}`；代码可替换 `Estimator` |
+| `prompt` | `prompt.Static` 把稳定 text/file 追加到提示词开头的 instruction；`prompt.Dynamic` 通过 `WrapModel` 把 Go 模板生成的 `<dynamic_context>` 消息追到模型输入尾部（永不落库） |
+| `compact` | middleware + `compact_context(handoff)` 工具：70% 软提示、90% 强制压缩、下一模型节点替换 state、`messages_replaced` 持久化、用户消息转录、`Auditor` 审计；内部 tool 事件标 `kernel.Event.Internal` |
 
 需要 Go 1.22+（agenticopenai 要求 Go 1.22）；实测于 `eino v0.9.24`、`eino-ext/components/model/agenticopenai v0.2.5`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
@@ -207,6 +210,45 @@ func (MyBackend) Get(ctx context.Context, name string) (skill.Skill, error) { ..
 
 Skill 默认 inline 模式；`fork` / `fork_with_context` 需要注入 `AgentHub` 与 `ModelHub`。Skill 正文会带绝对 `BaseDirectory`；如果 agent 需要读取辅助文件或执行脚本，再把 Eino filesystem middleware 作为另一个 handler 加上。
 
+## 提示词、上下文计量与压缩
+
+`contextmeter.Meter` 是共享的普通 ioc 组件；`prompt.*` 与 `compact.Component` 是 typed middleware/handler 组件。注册后 ioc 会把 middleware 注入 `adkchat.Loop.Handlers`，并把共享 meter 注入使用方。
+
+```yaml
+eino:
+  context:
+    window: 300000              # 默认 300k
+  prompt:
+    static:
+      text: |
+        You are a concise assistant with stable project rules.
+      # file: ./prompts/stable.md  # 可选，追加在 text 之后
+    dynamic:
+      role: user                # 或 system；默认 user
+      text: |
+        Current time: {{ .Now.Format "2006-01-02 15:04:05 MST" }}
+        Context window: {{ .Used }}/{{ .Window }} tokens ({{ printf "%.1f" .UsedPercent }}%), {{ .Remaining }} remaining
+  compact:
+    soft_threshold: 70          # 支持比例 0.70 或百分数 70；默认 0.70
+    hard_threshold: 90          # 默认 0.90
+    include_user_messages: true # true = 交接文档 + 原样用户消息；false = 纯交接文档
+    tool_name: compact_context
+  loop:
+    internal_tools: [compact_context] # 默认；stream/callback 隐藏
+```
+
+- `contextmeter.Meter`：阈值与动态提示共用同一个窗口。`Snapshot` 含 `Window`、`Used`、`Remaining`、`UsedPercent`；默认估算器是 JSON 字节/4 的粗略启发式（中文会偏高估；需要精确 tokenizer 可在代码中替换 `Estimator`）。注册 `&contextmeter.Meter{}` 才会读取 `eino.context.window`。
+- `prompt.Static`：在 `BeforeAgent` 把稳定 `text`/`file` 追加到 `runCtx.Instruction`。稳定内容位于提示词最开头，调用之间不会破坏前缀缓存。
+- `prompt.Dynamic`：通过 `WrapModel` 包装模型，每次调用把新的 `<dynamic_context>` 消息追加到模型输入**最尾部**（system、历史、当前 user/tool 消息之后）。不修改原切片和 agent state，不写入 session 历史，因此稳定前缀可缓存、只有尾部变化。模板数据是 `prompt.DynamicData{Now, contextmeter.Snapshot}`。
+- `compact.Component`：每个模型节点前测量 `state.Messages + state.ToolInfos`：
+  - 低于 `soft_threshold`：模型工具列表里不暴露 `compact_context`
+  - 达到 `soft_threshold`：暴露工具，并用隐藏尾部提示告诉模型可在硬阈值前**主动调用** `compact_context(handoff)`
+  - 达到 `hard_threshold`：隐藏尾部提示要求模型**必须立即调用** `compact_context(handoff)`
+  - 模型调用 `compact_context(handoff=...)` 后，在同一个 ReAct loop 的**下一个模型节点之前**，`state.Messages` 变成 `[system 前缀] + [一条压缩后的 user 消息]`，其中包含交接文档及（默认）所有用户消息原文；`session.Plugin` 通过 `session.ReplaceHistory` 写 `messages_replaced` 事件，下一次顶层 run 也从它开始
+  - 压缩后的 user 消息把完整用户消息转录保存在 `Extra`（`eino_ioc_user_messages`），之后再次压缩仍能保留所有用户消息，而不会嵌套上一次的组合提示词
+
+`compact.Auditor`（或 `compact.AuditorFunc`）在交接文档应用后收到 `compact.Report{SessionID, Trigger, Handoff, UserTranscript, WindowTokens, UsedTokens, UsedPercent, ReplacedMessages, Timestamp}`；把 auditor 组件注册进 `compact.Component.Auditors` 即可写日志/trace。默认用户无感知：`compact_context` 的调用/结果事件标为 `kernel.Event.Internal`（raw stream 和 `kernel.Observer` 仍可见，`stream`/`callback` 默认跳过）。如果不挂 `session.Plugin`，当前 ReAct loop 仍会替换 state，但 `messages_replaced` 不会跨顶层 run 持久化。
+
 ## Session 加载（`session`）
 
 Session 加载参考 Eino ADK 尚未发布的 0.10 session 契约（查看 `v0.10.0-alpha.35`）：append-only typed event log + replay。eino-ioc 实现当前消息历史所需的最小子集：
@@ -251,6 +293,8 @@ store, _ := session.NewJSONLStore("./sessions")
 - `reasoning_effort` 经 `ExtraFields` 作为顶层字段透传；provider 特有值不做校验。
 - agentic 消息的角色在 `TypedMessageVariant.AgenticRole`；工具调用/结果是 content blocks，所以 `kernel.Event` 不再单独带 `ToolName`。
 - 预算是调用间的软上限，不是请求超时。
+- 上下文用量是估算值（默认 `JSON 字节 / 4`），不是 provider tokenizer；动态提示/压缩阈值可能偶尔提前或滞后触发。硬阈值流程依赖模型遵循 `compact_context(handoff)` 的强制指令。
+- `compact_context` 默认通过 `eino.loop.internal_tools` 隐藏；如果修改 `eino.compact.tool_name`，记得把新名字加进 `internal_tools`，否则内部 tool 事件不会隐藏。
 - `session.JSONLStore` 仅限单进程（没有跨进程锁/文件锁）；崩溃可能留下不完整的尾行，`LoadEvents` 会带行号报告损坏行，便于检查/截断。session 插件目前只实现 message / messages_replaced 事件，不包含上游的 rollback、branching 等事件类型。
 - 中间层只做初始化后的包装；不要用它改变 `model.AgenticModel` 接口。
 

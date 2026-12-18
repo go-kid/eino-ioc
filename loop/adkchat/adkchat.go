@@ -28,6 +28,10 @@ type Config struct {
 	Instruction     string "yaml:\"instruction\" json:\"instruction\""
 	MaxIterations   int    "yaml:\"max_iterations\" json:\"max_iterations\""
 	EnableStreaming bool   "yaml:\"enable_streaming\" json:\"enable_streaming\""
+	// InternalTools lists tool names whose call/result events are marked Internal
+	// by adkruntime (hidden from stream/callback, visible to observers). When
+	// empty it defaults to ["compact_context"].
+	InternalTools []string "yaml:\"internal_tools\" json:\"internal_tools\""
 }
 
 // Loop is an ioc component implementing kernel.Loop. Its dependencies are
@@ -88,9 +92,14 @@ func (l *Loop) Build(ctx context.Context) (kernel.Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	internalTools := cfg.InternalTools
+	if len(internalTools) == 0 {
+		internalTools = []string{"compact_context"}
+	}
 	return adkruntime.New(ctx, &adkruntime.Config{
 		Agent:           ag,
 		EnableStreaming: cfg.EnableStreaming,
+		InternalTools:   internalTools,
 	})
 }
 

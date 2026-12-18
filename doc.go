@@ -26,6 +26,15 @@
 // Component builds the typed middleware, and adkchat.Loop.Handlers receives it
 // as an ioc-injected handler.
 //
+// Prompt layering and context compaction share a context-window meter:
+// contextmeter.Meter estimates the window; prompt.Static appends stable
+// instruction text; prompt.Dynamic appends a templated tail message via
+// WrapModel without persisting it; and compact.Component exposes the
+// compact_context(handoff) tool, swaps state at the next model node after the
+// handoff, and persists a messages_replaced event through session.ReplaceHistory.
+// compact.Auditor receives handoff reports for logs/trace; internal compact tool
+// events are marked kernel.Event.Internal and hidden by stream/callback.
+//
 // The runtime contracts live in package kernel. Messages are
 // *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
 // path is intentionally unsupported. Agent loops are build-time plugins

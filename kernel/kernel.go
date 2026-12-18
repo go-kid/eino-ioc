@@ -43,6 +43,10 @@ type Event struct {
 	// MessageOutput. It is empty for complete messages. Consumers can aggregate
 	// chunks sharing a StreamID with schema.ConcatAgenticMessages.
 	StreamID string
+	// Internal marks framework-internal traffic (for example compact_context
+	// tool calls/results). The raw stream and observers still see it for audit,
+	// but user-facing renderers (stream/callback) hide Internal events by default.
+	Internal bool
 	Data     any
 }
 

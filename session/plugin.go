@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -10,6 +11,56 @@ import (
 	"github.com/go-kid/eino-ioc/kernel"
 	"github.com/google/uuid"
 )
+
+// ErrNoSessionRun is returned by ReplaceHistory when called outside a run that
+// is being managed by session.Plugin.
+var ErrNoSessionRun = errors.New("session: no active session run")
+
+type runStateKey struct{}
+type sessionIDKey struct{}
+
+type runState struct {
+	mu           sync.Mutex
+	replacements [][]*schema.AgenticMessage
+}
+
+func (s *runState) addReplacement(messages []*schema.AgenticMessage) {
+	cp := append([]*schema.AgenticMessage(nil), messages...)
+	s.mu.Lock()
+	s.replacements = append(s.replacements, cp)
+	s.mu.Unlock()
+}
+
+func (s *runState) drainReplacements() [][]*schema.AgenticMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.replacements) == 0 {
+		return nil
+	}
+	out := s.replacements
+	s.replacements = nil
+	return out
+}
+
+// ReplaceHistory records a full replacement for the visible history of the
+// active session turn. It is intended for plugins (such as compact) that run
+// inside the agent loop: the next call to session.Plugin.Run persists one
+// messages_replaced event and ignores outputs produced before the replacement.
+func ReplaceHistory(ctx context.Context, messages []*schema.AgenticMessage) error {
+	st, _ := ctx.Value(runStateKey{}).(*runState)
+	if st == nil {
+		return ErrNoSessionRun
+	}
+	st.addReplacement(messages)
+	return nil
+}
+
+// SessionIDFromContext returns the session id of the active session.Plugin run,
+// or an empty string when the context is not inside such a run.
+func SessionIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(sessionIDKey{}).(string)
+	return id
+}
 
 // Plugin is a kernel.RuntimePlugin that loads history from a SessionEventStore
 // before each Run and appends the new turn's messages afterwards.
@@ -79,8 +130,49 @@ func (r *sessionRuntime) Run(ctx context.Context, req *kernel.Request, emit kern
 
 	runReq := *req
 	runReq.Messages = working
+	st := &runState{}
+	runCtx := context.WithValue(ctx, runStateKey{}, st)
+	runCtx = context.WithValue(runCtx, sessionIDKey{}, req.SessionID)
+
 	collector := &outputCollector{}
-	err = r.next.Run(ctx, &runReq, func(ev kernel.Event) error {
+	turnID := uuid.NewString()
+	now := time.Now().UTC()
+	newMessageEvent := func(msg *schema.AgenticMessage) *kernel.SessionEvent {
+		return &kernel.SessionEvent{
+			EventID:   uuid.NewString(),
+			TurnID:    turnID,
+			Timestamp: now,
+			Kind:      kernel.SessionEventMessage,
+			Message:   msg,
+		}
+	}
+	newReplacementEvent := func(messages []*schema.AgenticMessage) *kernel.SessionEvent {
+		cp := append([]*schema.AgenticMessage(nil), messages...)
+		return &kernel.SessionEvent{
+			EventID:          uuid.NewString(),
+			TurnID:           turnID,
+			Timestamp:        now,
+			Kind:             kernel.SessionEventMessagesReplaced,
+			MessagesReplaced: &cp,
+		}
+	}
+
+	var newEvents []*kernel.SessionEvent
+	replacementSeen := false
+	if replaced != nil {
+		newEvents = append(newEvents, newReplacementEvent(*replaced))
+		replacementSeen = true
+	}
+	applyReplacements := func() {
+		for _, msgs := range st.drainReplacements() {
+			newEvents = append(newEvents, newReplacementEvent(msgs))
+			replacementSeen = true
+			collector.reset()
+		}
+	}
+
+	err = r.next.Run(runCtx, &runReq, func(ev kernel.Event) error {
+		applyReplacements()
 		switch ev.Type {
 		case kernel.EventMessage:
 			if err := collector.add(ev); err != nil {
@@ -99,37 +191,19 @@ func (r *sessionRuntime) Run(ctx context.Context, req *kernel.Request, emit kern
 	if err != nil {
 		return err
 	}
+	applyReplacements()
 	if err := collector.flush(); err != nil {
 		return err
 	}
 
-	turnID := uuid.NewString()
-	now := time.Now().UTC()
-	newMessageEvent := func(msg *schema.AgenticMessage) *kernel.SessionEvent {
-		return &kernel.SessionEvent{
-			EventID:   uuid.NewString(),
-			TurnID:    turnID,
-			Timestamp: now,
-			Kind:      kernel.SessionEventMessage,
-			Message:   msg,
-		}
-	}
-
-	var newEvents []*kernel.SessionEvent
-	if replaced != nil {
-		newEvents = append(newEvents, &kernel.SessionEvent{
-			EventID:          uuid.NewString(),
-			TurnID:           turnID,
-			Timestamp:        now,
-			Kind:             kernel.SessionEventMessagesReplaced,
-			MessagesReplaced: replaced,
-		})
-	} else {
+	if !replacementSeen {
+		inputEvents := make([]*kernel.SessionEvent, 0, len(req.Messages))
 		for _, msg := range req.Messages {
 			if msg != nil {
-				newEvents = append(newEvents, newMessageEvent(msg))
+				inputEvents = append(inputEvents, newMessageEvent(msg))
 			}
 		}
+		newEvents = append(inputEvents, newEvents...)
 	}
 	for _, msg := range collector.messages {
 		if msg != nil {
@@ -217,6 +291,12 @@ func (c *outputCollector) flush() error {
 	c.streamID = ""
 	c.chunks = nil
 	return nil
+}
+
+func (c *outputCollector) reset() {
+	c.messages = nil
+	c.streamID = ""
+	c.chunks = nil
 }
 
 func sameMessages(a, b []*schema.AgenticMessage) bool {

@@ -21,12 +21,16 @@ type Config struct {
 	Agent           adk.TypedAgent[*schema.AgenticMessage]
 	EnableStreaming bool
 	CheckPointStore adk.CheckPointStore
+	// InternalTools lists tool names whose call/result messages are marked
+	// kernel.Event.Internal so user-facing renderers can hide them.
+	InternalTools []string
 }
 
 // Runtime implements kernel.Runtime over an Eino ADK TypedRunner on the
 // AgenticMessage path.
 type Runtime struct {
-	runner *adk.TypedRunner[*schema.AgenticMessage]
+	runner        *adk.TypedRunner[*schema.AgenticMessage]
+	internalTools []string
 }
 
 // New builds a kernel.Runtime backed by an Eino ADK agentic agent.
@@ -34,11 +38,14 @@ func New(ctx context.Context, cfg *Config) (*Runtime, error) {
 	if cfg == nil || cfg.Agent == nil {
 		return nil, errors.New("adkruntime: nil agent")
 	}
-	return &Runtime{runner: adk.NewTypedRunner(adk.TypedRunnerConfig[*schema.AgenticMessage]{
-		Agent:           cfg.Agent,
-		EnableStreaming: cfg.EnableStreaming,
-		CheckPointStore: cfg.CheckPointStore,
-	})}, nil
+	return &Runtime{
+		runner: adk.NewTypedRunner(adk.TypedRunnerConfig[*schema.AgenticMessage]{
+			Agent:           cfg.Agent,
+			EnableStreaming: cfg.EnableStreaming,
+			CheckPointStore: cfg.CheckPointStore,
+		}),
+		internalTools: append([]string(nil), cfg.InternalTools...),
+	}, nil
 }
 
 // FromRunner wraps an existing typed Runner.
@@ -68,6 +75,12 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 	iter := r.runner.Run(ctx, req.Messages)
 	var lastUsage *schema.TokenUsage
 	streamSeq := 0
+	internal := make(map[string]struct{}, len(r.internalTools))
+	for _, name := range r.internalTools {
+		if name != "" {
+			internal[name] = struct{}{}
+		}
+	}
 	for {
 		ev, ok := iter.Next()
 		if !ok {
@@ -88,7 +101,7 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 				continue
 			}
 			streamSeq++
-			if err := consumeStream(ev.AgentName, fmt.Sprintf("stream-%d", streamSeq), mo, emit, &lastUsage); err != nil {
+			if err := consumeStream(ev.AgentName, fmt.Sprintf("stream-%d", streamSeq), mo, emit, &lastUsage, internal); err != nil {
 				return err
 			}
 			continue
@@ -105,6 +118,7 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 			AgentName: ev.AgentName,
 			Role:      agenticRole(mo.AgenticRole, msg),
 			Message:   msg,
+			Internal:  messageIsInternal(msg, internal),
 		}); err != nil {
 			return err
 		}
@@ -122,7 +136,7 @@ func agenticRole(moRole schema.AgenticRoleType, msg *schema.AgenticMessage) sche
 	return ""
 }
 
-func consumeStream(agentName, streamID string, mo *adk.TypedMessageVariant[*schema.AgenticMessage], emit kernel.EmitFunc, lastUsage **schema.TokenUsage) error {
+func consumeStream(agentName, streamID string, mo *adk.TypedMessageVariant[*schema.AgenticMessage], emit kernel.EmitFunc, lastUsage **schema.TokenUsage, internal map[string]struct{}) error {
 	defer mo.MessageStream.Close()
 	for {
 		chunk, err := mo.MessageStream.Recv()
@@ -144,10 +158,33 @@ func consumeStream(agentName, streamID string, mo *adk.TypedMessageVariant[*sche
 			Role:      agenticRole(mo.AgenticRole, chunk),
 			Message:   chunk,
 			StreamID:  streamID,
+			Internal:  messageIsInternal(chunk, internal),
 		}); err != nil {
 			return err
 		}
 	}
+}
+
+func messageIsInternal(msg *schema.AgenticMessage, names map[string]struct{}) bool {
+	if msg == nil || len(names) == 0 {
+		return false
+	}
+	for _, block := range msg.ContentBlocks {
+		if block == nil {
+			continue
+		}
+		if block.FunctionToolCall != nil {
+			if _, ok := names[block.FunctionToolCall.Name]; ok {
+				return true
+			}
+		}
+		if block.FunctionToolResult != nil {
+			if _, ok := names[block.FunctionToolResult.Name]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var _ kernel.Runtime = (*Runtime)(nil)

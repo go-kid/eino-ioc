@@ -88,7 +88,7 @@ func Normalize(ev kernel.Event) []Event {
 	if ev.Type == kernel.EventDone {
 		return []Event{{Kind: KindDone, Usage: ev.Usage, Raw: ev}}
 	}
-	if ev.Type != kernel.EventMessage || ev.Message == nil {
+	if ev.Type != kernel.EventMessage || ev.Message == nil || ev.Internal {
 		return nil
 	}
 	role := ev.Role
@@ -170,7 +170,9 @@ func Run(ctx context.Context, rt kernel.Runtime, req *kernel.Request, onEvent fu
 	result := &Result{}
 	err := rt.Run(ctx, req, func(ev kernel.Event) error {
 		if ev.Type == kernel.EventMessage && ev.Message != nil {
-			result.Messages = append(result.Messages, ev.Message)
+			if !ev.Internal {
+				result.Messages = append(result.Messages, ev.Message)
+			}
 			if ev.Message.ResponseMeta != nil && ev.Message.ResponseMeta.TokenUsage != nil {
 				result.Usage = ev.Message.ResponseMeta.TokenUsage
 			}

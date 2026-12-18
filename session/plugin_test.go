@@ -249,3 +249,42 @@ func TestLoadMessagesFollowsNextCursor(t *testing.T) {
 		t.Fatalf("loaded %d messages, want 5", len(msgs))
 	}
 }
+
+func TestReplaceHistoryFromInLoopMiddleware(t *testing.T) {
+	ctx := context.Background()
+	if err := session.ReplaceHistory(ctx, nil); err != session.ErrNoSessionRun {
+		t.Fatalf("ReplaceHistory outside session run = %v, want ErrNoSessionRun", err)
+	}
+	store := session.NewInMemoryStore()
+	replacement := []*schema.AgenticMessage{schema.UserAgenticMessage("compacted history")}
+	inner := funcRuntime(func(ctx context.Context, _ *kernel.Request, emit kernel.EmitFunc) error {
+		if err := emit(kernel.Event{Type: kernel.EventMessage, AgentName: "agent", Role: schema.AgenticRoleTypeAssistant, Message: assistantMessage("pre-compaction")}); err != nil {
+			return err
+		}
+		if err := session.ReplaceHistory(ctx, replacement); err != nil {
+			return err
+		}
+		if err := emit(kernel.Event{Type: kernel.EventMessage, AgentName: "agent", Role: schema.AgenticRoleTypeAssistant, Message: assistantMessage("post-compaction")}); err != nil {
+			return err
+		}
+		return emit(kernel.Event{Type: kernel.EventDone})
+	})
+	rt := (&session.Plugin{Store: store}).Wrap(inner)
+	if err := rt.Run(ctx, &kernel.Request{SessionID: "s1", Messages: []*schema.AgenticMessage{schema.UserAgenticMessage("new question")}}, func(kernel.Event) error { return nil }); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	history, err := session.LoadMessages(ctx, store, "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := texts(history); len(got) != 2 || got[0] != "compacted history" || got[1] != "post-compaction" {
+		t.Fatalf("history = %q", got)
+	}
+	res, err := store.LoadEvents(ctx, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Events) != 2 || res.Events[0].Kind != kernel.SessionEventMessagesReplaced || res.Events[1].Kind != kernel.SessionEventMessage {
+		t.Fatalf("events = %+v", res.Events)
+	}
+}
