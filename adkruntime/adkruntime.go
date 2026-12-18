@@ -67,6 +67,7 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 
 	iter := r.runner.Run(ctx, req.Messages)
 	var lastUsage *schema.TokenUsage
+	streamSeq := 0
 	for {
 		ev, ok := iter.Next()
 		if !ok {
@@ -86,7 +87,8 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 			if mo.MessageStream == nil {
 				continue
 			}
-			if err := consumeStream(ev.AgentName, mo, emit, &lastUsage); err != nil {
+			streamSeq++
+			if err := consumeStream(ev.AgentName, fmt.Sprintf("stream-%d", streamSeq), mo, emit, &lastUsage); err != nil {
 				return err
 			}
 			continue
@@ -120,7 +122,7 @@ func agenticRole(moRole schema.AgenticRoleType, msg *schema.AgenticMessage) sche
 	return ""
 }
 
-func consumeStream(agentName string, mo *adk.TypedMessageVariant[*schema.AgenticMessage], emit kernel.EmitFunc, lastUsage **schema.TokenUsage) error {
+func consumeStream(agentName, streamID string, mo *adk.TypedMessageVariant[*schema.AgenticMessage], emit kernel.EmitFunc, lastUsage **schema.TokenUsage) error {
 	defer mo.MessageStream.Close()
 	for {
 		chunk, err := mo.MessageStream.Recv()
@@ -141,6 +143,7 @@ func consumeStream(agentName string, mo *adk.TypedMessageVariant[*schema.Agentic
 			AgentName: agentName,
 			Role:      agenticRole(mo.AgenticRole, chunk),
 			Message:   chunk,
+			StreamID:  streamID,
 		}); err != nil {
 			return err
 		}

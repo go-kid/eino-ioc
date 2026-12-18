@@ -17,6 +17,10 @@
 // function-handler facade in package callback. observer.Plugin wires
 // kernel.Observer hooks into a RuntimePlugin chain.
 //
+// The session package adds Eino 0.10-alpha-shaped session history loading:
+// SessionEventStore event log, in-memory/file stores, and a Plugin that loads
+// history before a run and appends the new turn after it.
+//
 // The runtime contracts live in package kernel. Messages are
 // *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
 // path is intentionally unsupported. Agent loops are build-time plugins

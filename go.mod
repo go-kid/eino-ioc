@@ -6,6 +6,7 @@ require (
 	github.com/cloudwego/eino v0.9.24
 	github.com/cloudwego/eino-ext/components/model/agenticopenai v0.2.5
 	github.com/go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b
+	github.com/google/uuid v1.6.0
 )
 
 require (
@@ -32,7 +33,6 @@ require (
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.22.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/goph/emperror v0.17.2 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect

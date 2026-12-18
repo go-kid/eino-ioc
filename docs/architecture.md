@@ -37,12 +37,12 @@ The contracts live in `github.com/go-kid/eino-ioc/kernel`:
 | Object | Meaning |
 |---|---|
 | `kernel.Request` | `ID`, `SessionID`, `Messages []*schema.AgenticMessage`, `Stream`, `Metadata` |
-| `kernel.Event` | `Type` (`message` / `done`), `AgentName`, `Role` (`schema.AgenticRoleType`), `Message *schema.AgenticMessage`, `Usage`, `Data` |
+| `kernel.Event` | `Type` (`message` / `done`), `AgentName`, `Role` (`schema.AgenticRoleType`), `Message *schema.AgenticMessage`, `Usage`, `StreamID` (groups streaming chunks), `Data` |
 | `kernel.Runtime` | `Run(ctx, *Request, EmitFunc) error` |
 | `kernel.Loop` | `Name() string` + `Build(ctx) (Runtime, error)` — build-time agent-loop plugin seam |
 | `kernel.Channel` | `Name() string` + `Serve(ctx, Runtime) error` |
 | `kernel.RuntimePlugin` | `Wrap(next Runtime) Runtime`; `kernel.Chain(base, plugins...)` makes the first plugin outermost |
-| `kernel.SessionStore` | `Load/Save` — replaceable session storage seam |
+| `kernel.SessionEventStore` (`SessionStore` alias) | `LoadEvents` / `AppendEvents` — append-only event log; `SessionEvent`, `LoadSessionEventsRequest/Result` mirror Eino ADK 0.10 alpha |
 | `kernel.Compactor` | `Compact(ctx, messages)` — replaceable context compaction seam |
 | `kernel.Observer` | `OnRunStart` / `OnEvent` / `OnRunEnd` — logging, tracing, metrics seam |
 
@@ -85,7 +85,7 @@ runtime or a channel.
 | Concern | Seam | Where it plugs in | Built today |
 |---|---|---|---|
 | Ingress protocols | `kernel.Channel` | outside the runtime | interface only |
-| Session state | `kernel.SessionStore` | runtime plugin | interface only |
+| Session state | `kernel.SessionEventStore` | runtime plugin (`session.Plugin`) | ✅ `session.InMemoryStore` / `session.FileStore`, replay, optional compaction, streaming aggregation |
 | Context compaction | `kernel.Compactor` | before `Runtime.Run` / runtime plugin | interface only |
 | Logs / traces / metrics | `kernel.Observer` | runtime plugin (`observer.Plugin`) | ✅ hook wiring; no built-in sink yet |
 | Agent loop | `kernel.Loop` | build time: constructs the Runtime | ✅ `loop/adkchat` (ChatModelAgent: chat / ReAct) |
@@ -105,7 +105,7 @@ own package — do not grow `kernel`.
 type Server struct {
 	Channels []kernel.Channel       `wire:""`
 	Loop     kernel.Loop            `wire:""`   // *adkchat.Loop (chat / ReAct)
-	Plugins  []kernel.RuntimePlugin `wire:""`   // observer.Plugin, sessions, compaction...
+	Plugins  []kernel.RuntimePlugin `wire:""`   // observer.Plugin, session.Plugin, ...
 	Runtime  kernel.Runtime
 }
 
@@ -146,18 +146,42 @@ func (s *Server) AfterPropertiesSet(ctx context.Context) error {
 it calls every injected `kernel.Observer` at `OnRunStart`, `OnEvent` and `OnRunEnd`. Observers
 are read-only taps for logs/traces/metrics; they do not rewrite requests or write responses.
 
+## Session loading (Eino 0.10 alpha-shaped)
+
+The session contract follows Eino ADK's unreleased 0.10 work (inspected at
+`v0.10.0-alpha.35`): an append-only event log plus replay. `kernel` defines
+`SessionEvent`, `SessionEventKind` (`message`, `messages_replaced`),
+`LoadSessionEventsRequest` (`After` / `Limit` / `Reverse` / `Kinds`),
+`LoadSessionEventsResult`, and `SessionEventStore` (`LoadEvents` / `AppendEvents`).
+The generic parameter is dropped because eino-ioc only persists
+`*schema.AgenticMessage`.
+
+- `session.InMemoryStore` (zero value usable) and `session.FileStore` (one JSON
+  file per session, atomic rewrite, single-process) implement the store.
+- `session.ReplayMessages` applies message and replacement events;
+  `session.LoadMessages` follows `Next` pages.
+- `session.Plugin` is a `kernel.RuntimePlugin`: it loads `req.SessionID` history,
+  prepends it to `req.Messages`, optionally calls `Compactor`, runs the runtime,
+  and appends this turn's input/output events after success. Runs for one
+  session are serialized in-process. It is a pass-through when `Store` is nil
+  or `SessionID` is empty.
+- When Eino 0.10 is released, replace `session.Plugin` with the runner's native
+  session support and keep the store contract close; the event names and load
+  request shape intentionally mirror upstream.
+
 ## What is implemented (v0.2 scaffold)
 
 The generic `effect`, `events` and `assembly` packages were promoted into go-kid/ioc and removed from this module. Import them from `github.com/go-kid/ioc/ext/...`; ioc is pinned to `v1.6.5-0.20261218161138-bff29b77312b`. Their tests now live in the ioc repository.
 
 | Package | Contents |
 |---|---|
-| `kernel` | `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionStore`, `Compactor`, `Observer` |
+| `kernel` | `Request`, `Event` (with `StreamID`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
 | `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming})`, `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
 | `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Config *Config}` with config prefix `eino.loop`; `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
 | `stream` | typed layer: `Normalize(kernel.Event) []stream.Event`; `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
+| `session` | `SessionEventStore` contract implementation: `InMemoryStore`, `FileStore`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`) |
 | `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` and ioc closes it with the app. |
 | `ioc/ext/events` (promoted to ioc) | Typed dispatchers: `Event[T]`, `Waterfall[T]`, `Bail[T,R]`, `Serial[T,R]`; registrations return disposers. |
 | `ioc/ext/assembly` (promoted to ioc) | `Bundle` → `Profile` → `Patch` layering; YAML `ParseBundle`/`ParsePatch`; `Build(ctx, lines, factories)` → `[]any` for `app.SetComponents`. |
@@ -166,8 +190,9 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 Tests: `go test ./... -count=1` covers kernel plugin ordering, typed ADK agentic
 message mapping, agentic streaming chunks, usage forwarding, empty-request
 rejection, adkchat loop plugin injection/Build, stream normalization/aggregation,
-callback dispatch/error stop, and observer plugin hooks; effect/events/assembly
-cases live in the ioc repo.
+callback dispatch/error stop, observer plugin hooks, and session replay, stores,
+history load/save, streaming aggregation, compaction and ioc wiring;
+effect/events/assembly cases live in the ioc repo.
 
 ## Non-goals for now
 
@@ -175,7 +200,7 @@ cases live in the ioc repo.
   checkpointing: that is Eino/eino-ext.
 - No concrete HTTP/WeChat/DingTalk channel yet. The channel contract is ready so
   these can be separate packages/plugins.
-- No default session/compaction or observer sink implementations yet; `observer.Plugin` only wires existing `kernel.Observer` components.
+- No `Compactor` implementation or observer sink yet; `session` has built-in in-memory and single-process file stores only (no database / multi-process backend).
 - No classic `*schema.Message` / `model.BaseChatModel` compatibility; the model path is agentic-only.
 
 ## v0.2 roadmap (remaining)
@@ -183,15 +208,15 @@ cases live in the ioc repo.
 1. `channel/http`: protocol adapters for OpenAI `/chat/completions`,
    `/responses`, Anthropic `/messages` and a custom endpoint; SSE pass-through
    from `kernel.Event`.
-2. `plugin/session` in-memory `SessionStore` + append/save semantics;
-   `plugin/compact` token-threshold compactor (with `einoioc.TokenBudget` for
-   guardrails).
+2. `Compactor` implementation (for example token-threshold compaction) and
+   additional durable session backends; session loading and the event-store
+   subset already live in `session`.
 3. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
 4. Channel adapters for WeChat Work / DingTalk.
 5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, and `observer.Plugin` hook wiring.
+Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, and Eino 0.10-alpha-shaped session loading (`session` package).
 
 Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
@@ -212,3 +237,9 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
   are opt-in convenience layers, not replacements.
 - Observers are read-only taps; renderers/transport writers belong in a channel or
   a callback handler.
+- Streaming chunks should carry `kernel.Event.StreamID`; `session.Plugin` relies on
+  it to aggregate chunks into one persisted message.
+- Session events are append-only: append `message` events for a new turn or one
+  `messages_replaced` event after compaction; never rewrite old events.
+- Keep `session.Plugin` isolated: when Eino 0.10's runner session support is
+  available, replace the plugin and keep the store contract.

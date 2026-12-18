@@ -18,10 +18,11 @@
 | `NewBudgetPostProcessor` | 一次生成 post-processor + 所有模型共享的预算 |
 | `loop/adkchat.Loop` | 内置 `kernel.Loop` 插件：用注入的 AgenticModel、工具和 `eino.loop` 配置构建 ADK `TypedChatModelAgent`（无工具是 chat，有工具是 ReAct） |
 | `adkruntime` | 底层适配器：typed ADK `Runner`（`*schema.AgenticMessage`）→ `kernel.Runtime` |
-| `kernel` | 契约：`Request`、`Event`、`Runtime`、`Loop`、`Channel`、`RuntimePlugin`、`SessionStore`、`Compactor`、`Observer` |
+| `kernel` | 契约：`Request`、`Event`、`Runtime`、`Loop`、`Channel`、`RuntimePlugin`、`SessionEventStore`、`Compactor`、`Observer` |
 | `stream` | 类型化消费层：`Normalize(kernel.Event)` → `stream.Event`（`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`）；`Run` 累积 `stream.Result` |
 | `callback` | 回调薄封装：`callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` —— `kernel.RuntimePlugin`，每次 Run 调用 `kernel.Observer` 的 `OnRunStart` / `OnEvent` / `OnRunEnd` |
+| `session` | Session 历史加载：`kernel.SessionEventStore` 事件日志、`session.InMemoryStore` / `session.FileStore`、`session.Plugin` runtime 插件、`ReplayMessages` / `LoadMessages` 辅助函数 |
 
 需要 Go 1.22+（agenticopenai 要求 Go 1.22）；实测于 `eino v0.9.24`、`eino-ext/components/model/agenticopenai v0.2.5`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
@@ -41,7 +42,7 @@ go get github.com/go-kid/eino-ioc
    - `KindToolCall` → `Event.ToolCall`（`CallID`、`Name`、`Arguments`）
    - `KindToolResult` → `Event.ToolResult`（`CallID`、`Name`、`Text`、`Raw`）
    - `KindDone` → `Event.Usage`
-   - 已有原始事件时可用 `stream.Normalize(kernel.Event) []stream.Event`；`Event.Raw` 始终保留原 kernel 事件
+   - 已有原始事件时可用 `stream.Normalize(kernel.Event) []stream.Event`；`Event.Raw` 始终保留原 kernel 事件；流式 chunk 的 `Event.StreamID` 非空并归组同一逻辑消息
    - `stream.Result` 包含 `Text`、`Reasoning`、`ToolCalls`、`ToolResults`、`Messages`、`Usage`
 3. **回调外观（`callback`）**：`callback.Run(ctx, rt, req, callback.Handlers{...})` 把 typed 事件分发给可选的函数字段：`OnStart`、`OnStreamingText`、`OnReasoning`、`OnToolCall`、`OnToolResult`、`OnDone`。nil 字段跳过；回调返回错误会中止本次 Run。它返回同一个 `stream.Result`，可以边写文本边在最后检查聚合结果。
 
@@ -159,6 +160,40 @@ ioc.Run(app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, 
 
 `kernel.RuntimePlugin` 是每次运行装饰 Runtime 的 seam（`Wrap(next Runtime) Runtime`）；`kernel.Loop` 选择并构建 loop，两者是分开的插件点。
 
+## Session 加载（`session`）
+
+Session 加载参考 Eino ADK 尚未发布的 0.10 session 契约（查看 `v0.10.0-alpha.35`）：append-only typed event log + replay。eino-ioc 实现当前消息历史所需的最小子集：
+
+```go
+type SessionEventKind string // SessionEventMessage、SessionEventMessagesReplaced
+type SessionEvent struct {
+	EventID          string
+	TurnID           string
+	Timestamp        time.Time
+	Kind             SessionEventKind
+	Message          *schema.AgenticMessage
+	MessagesReplaced *[]*schema.AgenticMessage
+}
+type SessionEventStore interface {
+	LoadEvents(ctx, sessionID string, req *LoadSessionEventsRequest) (*LoadSessionEventsResult, error)
+	AppendEvents(ctx, sessionID string, events []*SessionEvent) error
+}
+```
+
+`LoadSessionEventsRequest` 带上游同样的 `After`、`Limit`、`Reverse`、`Kinds`；`session.ReplayMessages` 应用 message / replacement 事件，`session.LoadMessages` 沿 `Next` 翻页。
+
+- `session.InMemoryStore`（零值可用）与 `session.FileStore`（每个 session 一个 JSON 文件、进程内、原子重写）实现 `kernel.SessionEventStore`。
+- `session.Plugin` 实现 `kernel.RuntimePlugin`：按 `req.SessionID` 加载历史，前置到 `req.Messages`，可选执行 `Compactor`，运行 runtime，成功后追加本轮输入/输出事件；同一 session 在进程内串行执行。
+- 流式输出用 `Event.StreamID`（`adkruntime` 为每个 MessageOutput 流设置）＋ `schema.ConcatAgenticMessages` 聚合后写入历史；调用方收到的事件流不变。
+- `Store == nil` 或 `SessionID == ""` 时为 pass-through，不修改调用方的 request。
+- Eino 0.10 正式发布后，计划把存储交给 runner 原生 session 支持并退役 `session.Plugin`；事件/存储命名刻意与上游一致，迁移保持局部化。
+
+```go
+store, _ := session.NewFileStore("./sessions")
+// 把 store、&session.Plugin{}、&observer.Plugin{} 注册为 ioc 组件；
+// Plugins []kernel.RuntimePlugin `wire:""` 的宿主会同时收到这两个插件。
+```
+
 ## 限制
 
 - 只支持 agentic 路径：`model.AgenticModel`、`*schema.AgenticMessage`、`adk.TypedRunner[*schema.AgenticMessage]`；旧 `model.BaseChatModel` / `*schema.Message` 兼容已移除。
@@ -167,6 +202,7 @@ ioc.Run(app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, 
 - `reasoning_effort` 经 `ExtraFields` 作为顶层字段透传；provider 特有值不做校验。
 - agentic 消息的角色在 `TypedMessageVariant.AgenticRole`；工具调用/结果是 content blocks，所以 `kernel.Event` 不再单独带 `ToolName`。
 - 预算是调用间的软上限，不是请求超时。
+- `session.FileStore` 仅限单进程（没有跨进程锁），每个 session 的 JSON 文件原子重写；session 插件目前只实现 message / messages_replaced 事件，不包含上游的 rollback、branching 等事件类型。
 - 中间层只做初始化后的包装；不要用它改变 `model.AgenticModel` 接口。
 
 ## 开发与许可

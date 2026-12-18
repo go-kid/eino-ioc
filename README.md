@@ -18,10 +18,11 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `NewBudgetPostProcessor` | Convenience: one post-processor + one budget shared by all models |
 | `loop/adkchat.Loop` | The built-in `kernel.Loop` plugin: builds an ADK `TypedChatModelAgent` from the injected AgenticModel, tools and `eino.loop` config (chat, or ReAct with tools) |
 | `adkruntime` | Low-level adapter: typed ADK `Runner` (`*schema.AgenticMessage`) → `kernel.Runtime` |
-| `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionStore`, `Compactor`, `Observer` |
+| `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionEventStore`, `Compactor`, `Observer` |
 | `stream` | Typed consumer layer: `Normalize(kernel.Event)` → `stream.Event` (`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`); `Run` accumulates a `stream.Result` |
 | `callback` | Thin callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` — a `kernel.RuntimePlugin` that invokes `kernel.Observer` (`OnRunStart` / `OnEvent` / `OnRunEnd`) around each Run |
+| `session` | Session history loading: `kernel.SessionEventStore` (event log), `session.InMemoryStore` / `session.FileStore`, `session.Plugin` runtime plugin, `ReplayMessages` / `LoadMessages` helpers |
 
 Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
@@ -222,6 +223,40 @@ ioc.Run(app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, 
 
 `kernel.RuntimePlugin` is the per-run decorator seam (`Wrap(next Runtime) Runtime`); `kernel.Loop` selects/builds the loop. They are separate plugin points.
 
+## Session loading (`session`)
+
+Session loading follows the shape of Eino ADK's unreleased 0.10 session contract (inspected at `v0.10.0-alpha.35`): an append-only typed event log plus replay. eino-ioc implements the subset needed for message history:
+
+```go
+type SessionEventKind string // SessionEventMessage, SessionEventMessagesReplaced
+type SessionEvent struct {
+	EventID          string
+	TurnID           string
+	Timestamp        time.Time
+	Kind             SessionEventKind
+	Message          *schema.AgenticMessage
+	MessagesReplaced *[]*schema.AgenticMessage
+}
+type SessionEventStore interface {
+	LoadEvents(ctx, sessionID string, req *LoadSessionEventsRequest) (*LoadSessionEventsResult, error)
+	AppendEvents(ctx, sessionID string, events []*SessionEvent) error
+}
+```
+
+`LoadSessionEventsRequest` carries `After`, `Limit`, `Reverse`, `Kinds` like upstream. `session.ReplayMessages` applies message and replacement events; `session.LoadMessages` follows `Next` pages.
+
+- `session.InMemoryStore` (zero value usable) and `session.FileStore` (one JSON file per session, process-local, atomic rewrite) implement `kernel.SessionEventStore`.
+- `session.Plugin` implements `kernel.RuntimePlugin`: on `req.SessionID` it loads history, prepends it to `req.Messages`, optionally runs `Compactor`, runs the runtime, then appends the new input/output events after a successful run. Runs for the same session are serialized inside the process.
+- Streaming output is aggregated for history with `Event.StreamID` (set by `adkruntime` for each MessageOutput stream) and `schema.ConcatAgenticMessages`; caller-facing events are unchanged.
+- If `Store` is nil or `SessionID` is empty, the plugin is a pass-through. The caller's request is not mutated.
+- When Eino 0.10 is released, the plan is to feed the runner's native session support and retire `session.Plugin`; the event/store names intentionally mirror upstream so the migration stays localized.
+
+```go
+store, _ := session.NewFileStore("./sessions")
+// Register store, &session.Plugin{} and &observer.Plugin{} as ioc components.
+// A host with Plugins []kernel.RuntimePlugin `wire:""` receives both plugins.
+```
+
 ## Limits and notes
 
 - Only the agentic path is supported: `model.AgenticModel`, `*schema.AgenticMessage`, `adk.TypedRunner[*schema.AgenticMessage]`. Legacy `model.BaseChatModel` / `*schema.Message` components are intentionally omitted.
@@ -230,6 +265,7 @@ ioc.Run(app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, 
 - `reasoning_effort` is passed through as an `ExtraFields` top-level field; provider-specific values are not validated.
 - For agentic messages, `TypedMessageVariant.AgenticRole` carries the role; tool calls/results are content blocks, so there is no separate `ToolName` on `kernel.Event`.
 - The budget is a soft cap between calls; it is not a request timeout.
+- `session.FileStore` is single-process only (no cross-process lock); it rewrites a session's JSON file atomically. The session plugin implements only message / messages_replaced events, not upstream rollback, branching or other event kinds.
 - The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.AgenticModel` interface.
 
 ## Development

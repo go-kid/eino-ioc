@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -38,7 +39,11 @@ type Event struct {
 	Role      schema.AgenticRoleType
 	Message   *schema.AgenticMessage
 	Usage     *schema.TokenUsage
-	Data      any
+	// StreamID groups EventMessage chunks produced from one streaming
+	// MessageOutput. It is empty for complete messages. Consumers can aggregate
+	// chunks sharing a StreamID with schema.ConcatAgenticMessages.
+	StreamID string
+	Data     any
 }
 
 // EmitFunc consumes one Event. Returning an error stops the Run.
@@ -87,11 +92,59 @@ func Chain(base Runtime, plugins ...RuntimePlugin) Runtime {
 	return base
 }
 
-// SessionStore is the replaceable session plugin seam.
-type SessionStore interface {
-	Load(ctx context.Context, sessionID string) ([]*schema.AgenticMessage, error)
-	Save(ctx context.Context, sessionID string, messages []*schema.AgenticMessage) error
+// SessionEventKind classifies one entry in a session's append-only event log.
+// The names mirror Eino ADK's unreleased 0.10 session contract so the store can
+// be migrated to upstream session support when it is released.
+type SessionEventKind string
+
+const (
+	// SessionEventMessage appends one message to the session history.
+	SessionEventMessage SessionEventKind = "message"
+	// SessionEventMessagesReplaced replaces the visible history (for example
+	// after compaction).
+	SessionEventMessagesReplaced SessionEventKind = "messages_replaced"
+)
+
+// SessionEvent is one persisted session event. eino-ioc currently persists the
+// message and messages_replaced kinds; other event kinds can be ignored by
+// replay. EventID is assigned by the writer and is unique within a session.
+type SessionEvent struct {
+	EventID          string                    `json:"event_id"`
+	TurnID           string                    `json:"turn_id,omitempty"`
+	Timestamp        time.Time                 `json:"timestamp,omitempty"`
+	Kind             SessionEventKind          `json:"kind,omitempty"`
+	Message          *schema.AgenticMessage    `json:"message,omitempty"`
+	MessagesReplaced *[]*schema.AgenticMessage `json:"messages_replaced,omitempty"`
 }
+
+// LoadSessionEventsRequest configures session event loading. The field shape
+// mirrors upstream Eino ADK 0.10: After is an exclusive event_id cursor, Limit
+// is the page size (0 = no limit), Reverse asks for newest-first order, and
+// Kinds filters by event kind.
+type LoadSessionEventsRequest struct {
+	After   string
+	Limit   int
+	Reverse bool
+	Kinds   []SessionEventKind
+}
+
+// LoadSessionEventsResult is the response from SessionEventStore.LoadEvents.
+// Next is the event_id of the last event in this page in the direction of travel.
+type LoadSessionEventsResult struct {
+	Events []*SessionEvent
+	Next   string
+}
+
+// SessionEventStore is the provider-facing interface for a typed append-only
+// session event log. It mirrors Eino ADK 0.10's SessionEventStore (without the
+// generic parameter: eino-ioc only uses *schema.AgenticMessage).
+type SessionEventStore interface {
+	LoadEvents(ctx context.Context, sessionID string, req *LoadSessionEventsRequest) (*LoadSessionEventsResult, error)
+	AppendEvents(ctx context.Context, sessionID string, events []*SessionEvent) error
+}
+
+// SessionStore is kept as an alias for the session event store seam.
+type SessionStore = SessionEventStore
 
 // Compactor is the replaceable context-compaction plugin seam. It returns the
 // messages that should be sent to the runtime.

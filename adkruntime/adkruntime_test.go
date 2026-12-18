@@ -120,9 +120,21 @@ func TestRunStreamsChunksThroughKernelEvents(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	var reply strings.Builder
+	var streamIDs []string
 	for _, ev := range events {
 		if ev.Type == kernel.EventMessage && ev.Message != nil && ev.Role == schema.AgenticRoleTypeAssistant {
 			reply.WriteString(agenticText(ev.Message))
+			if ev.Message != nil && len(ev.Message.ContentBlocks) > 0 {
+				streamIDs = append(streamIDs, ev.StreamID)
+			}
+		}
+	}
+	if len(streamIDs) == 0 || streamIDs[0] == "" {
+		t.Fatalf("stream chunks missing StreamID: %+v", events)
+	}
+	for _, id := range streamIDs {
+		if id != streamIDs[0] {
+			t.Fatalf("chunk StreamIDs = %v, want one group", streamIDs)
 		}
 	}
 	if reply.String() != "hello " {
