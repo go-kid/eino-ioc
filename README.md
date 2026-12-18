@@ -27,6 +27,9 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `contextmeter` | Shared context-window meter: `eino.context.window` (default 300000), `Snapshot{Window, Used, Remaining, UsedPercent}`; optional `Estimator` in code |
 | `prompt` | `prompt.Static` appends stable text/file to the instruction at the prompt start; `prompt.Dynamic` appends a Go-templated `<dynamic_context>` message to the model-input tail via `WrapModel` (never persisted) |
 | `compact` | Middleware + always-present `compact_context(handoff)` tool: 70% soft tail hint, 90% forced compaction, next-model-node state replacement, `messages_replaced` persistence, user transcript, `Auditor` reports; internal tool events marked `kernel.Event.Internal` |
+| `hitl` | Blocking HITL seams: `Questions` / `Approvals` services, `QuestionAnswerer` / `ApprovalAnswerer` / `Responder` chains, context-scoped answerers, `Auditor`; closed outcomes `allowed-once` / `rejected` / `cancelled` / `unavailable`; fail-closed approvals |
+| `askuser` | Model-facing `ask_user_question` tool middleware: structured questions + options with explicit `recommended` flag (recommended option first), `multi_select`, custom answers, skipped semantics, blocking answer; tool always present |
+| `approval` | System-enforced tool approval middleware (`eino.approval`): policy `ask`/`never`, exact tool list + reasons; wraps all four Eino tool-call forms; only `allowed-once` runs the tool; refusals are model-visible JSON tool results with `APPROVAL_*` codes; audit asked/decided pair |
 
 Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
@@ -313,6 +316,37 @@ eino:
 
 `compact.Auditor` (or `compact.AuditorFunc`) receives `compact.Report{SessionID, Trigger, Handoff, UserTranscript, WindowTokens, UsedTokens, UsedPercent, ReplacedMessages, Timestamp}` after a handoff is applied. Register auditor components in `compact.Component.Auditors` for logs/trace. Handoff is user-invisible by default: compact tool call/result events are `kernel.Event.Internal` (raw stream and `kernel.Observer` still see them; `stream`/`callback` skip them). `session.Plugin` never persists `Event.Internal` messages. Without `session.Plugin`, state still compacts in the current ReAct loop, but `messages_replaced` is not persisted across top-level runs.
 
+## Human-in-the-loop: questions and tool approval
+
+HITL follows DSH's split between **model-initiated questions** and **system-enforced approvals**. Both are blocking seams: the tool call waits for an answerer, then the same ReAct loop continues. This first version does not use Eino checkpoint/interrupt resume yet.
+
+```yaml
+eino:
+  approval:
+    policy: ask                # ask | never
+    tools: [delete_file, run_shell]
+    reasons:
+      delete_file: deleting files requires confirmation
+    reason: this tool requires human approval   # fallback reason
+```
+
+Register the services and plugins: `&hitl.Questions{}`, `&hitl.Approvals{}`, `&askuser.Component{}`, `&approval.Component{}` (alongside `&adkchat.Loop{}`). `askuser` and `approval` are injected into `Loop.Handlers`; the services are injected into the plugins.
+
+- `askuser.Component` registers `ask_user_question` once in `BeforeAgent`; the tool is always in the tool list (stable prefix/cache). A call blocks in `hitl.Questions.Ask` until an answerer returns and then becomes an ordinary JSON tool result (`{"answers":[...]}`), so the same ReAct loop continues.
+  - Each question has `id`, `question`, optional `header`, `detail`, `multi_select`, and `options: [{label, description?, recommended?}]`.
+  - A recommendation is explicit: set `recommended: true`; the recommended option must be first and at most one option may be recommended. Labels stay clean (no `(Recommended)` suffix).
+  - Answer items are `{id, selected: [...], custom?}`. Empty `selected` + no `custom` means the user skipped that question; the tool description says not to retry it or treat a skip as permission.
+  - With no answerer, the tool returns a structured error tool result `{ "error": "no_user_answerer", ... }` rather than hanging.
+- `approval.Component` is a typed middleware; it never changes the tool list. Before a matching tool body runs it asks `hitl.Approvals.Request`.
+  - Configure matching exact tool names with `eino.approval.tools`; `policy: ask` (default) prompts, while `policy: never` rejects deterministically without prompting (CI/unattended).
+  - Outcomes are closed: `allowed-once` (the only grant), `rejected`, `cancelled`, `unavailable`. Missing answerers, answerer errors/panics and invalid outcomes all become `unavailable` (fail closed). Grants are one-shot; the next call asks again.
+  - Non-grants never run the tool body. The model receives a normal JSON tool result such as `{"error":"approval_rejected","code":"APPROVAL_REJECTED","message":"the user rejected tool \"delete_file\""}`; the agent can explain and continue. Wrapped forms: Invokable, Streamable, Enhanced Invokable and Enhanced Streamable.
+- Answerers: implement `hitl.QuestionAnswerer` and/or `hitl.ApprovalAnswerer` (`hitl.Responder` is the combined interface), either as ioc components in the service's `Answerers` slice or per run via `hitl.WithResponder(ctx, ui)` / `WithQuestionAnswerer` / `WithApprovalAnswerer`. A context answerer runs first; returning `hitl.ErrNotHandled` delegates to the next. For approvals, no answerer is fail-closed `unavailable`; for questions it is `hitl.ErrNoAnswerer`.
+- A future HTTP channel can be the responder: set `ctx = hitl.WithResponder(ctx, channelResponder)`, emit an interaction frame/SSE event from the answerer, wait for the answer POST, then return. Client disconnect cancels via context.
+- Audit: register `hitl.Auditor` components in the services. Records use `question.asked` / `question.answered` and `approval.asked` / `approval.decided`; approval pairs share a `RequestID` and carry `SessionID`, `RunID`, `ToolName`, `CallID`, `Reason`, `Arguments`, `Policy`, and the outcome. `adkruntime` injects `kernel.RunInfo{RequestID, SessionID}` into the context so services fill run/session identity automatically.
+
+Limitations: blocking waits keep the run goroutine/connection open; there is no durable pending interaction across process restarts and no timed `pending` mode yet. Those need the Eino interrupt/resume or a pending-projection layer.
+
 ## Session loading (`session`)
 
 Session loading follows the shape of Eino ADK's unreleased 0.10 session contract (inspected at `v0.10.0-alpha.35`): an append-only typed event log plus replay. eino-ioc implements the subset needed for message history:
@@ -359,6 +393,7 @@ store, _ := session.NewJSONLStore("./sessions")
 - The budget is a soft cap between calls; it is not a request timeout.
 - Context usage is an estimate (`JSON bytes / 4` by default), not the provider tokenizer; dynamic prompts/compaction are threshold hints and can occasionally fire early/late. The compact flow assumes the model honors the forced `compact_context(handoff)` instruction at the hard threshold.
 - `compact_context` is internal by default via `eino.loop.internal_tools`; if you change `eino.compact.tool_name`, add that name to `internal_tools` so the internal tool events stay hidden.
+- HITL is blocking and in-process; it is not durable across restarts. Approval prompts must never be replaced by `ask_user_question`; the approval middleware is the only grant path.
 - `session.JSONLStore` is single-process only (no cross-process lock or file locking). A crash can leave a partial trailing line; `LoadEvents` reports malformed lines with their line number for inspection/truncation. The session plugin implements only message / messages_replaced events, not upstream rollback, branching or other event kinds.
 - The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.AgenticModel` interface.
 

@@ -245,19 +245,74 @@ to `eino.loop.internal_tools`. The threshold behavior depends on the model follo
 the hard notice; the default estimator is heuristic (`JSON bytes / 4`), not a provider
 tokenizer.
 
+## Human-in-the-loop: questions and forced tool approval
+
+HITL follows DSH 0.3.0-rc.4's two-seam split and stays blocking in this first
+version: the tool call waits for an answerer, then the same ReAct loop continues.
+No Eino checkpoint/interrupt resume is involved yet.
+
+- **Model questions** — `askuser.Component` registers `ask_user_question` once
+  in `BeforeAgent`; it stays in the tool list for every call (stable prefix).
+  Each question has `id`, `question`, optional `header`, `detail`, `multi_select`,
+  and `options: [{label, description?, recommended?}]`. The recommendation is
+  explicit: `recommended: true`, the recommended option must be first and at
+  most one may be flagged; labels stay clean. The tool calls
+  `hitl.Questions.Ask` (blocking) and returns `{"answers":[...]}` as an ordinary
+  JSON tool result. Empty `selected` + no `custom` means skipped; the tool
+  description says not to retry a skip or treat it as permission. With no
+  answerer the tool returns a structured `no_user_answerer` error result.
+- **Forced tool approval** — `approval.Component` is a typed middleware; it
+  never changes the tool list. Configure `eino.approval.tools` plus optional
+  per-tool `reasons`; `policy` is `ask` (default) or `never`. Before a matching
+  tool body runs, the wrapper asks `hitl.Approvals.Request` using
+  `ToolContext.Name` / `ToolContext.CallID` and the raw arguments. It wraps all
+  four Eino call shapes (Invokable, Streamable, Enhanced Invokable, Enhanced
+  Streamable). Only `allowed-once` calls the original endpoint; rejections,
+  cancellation, missing answerers, answerer errors/panics and invalid outcomes
+  fail closed. Non-grants return a normal JSON tool result carrying an
+  `APPROVAL_REJECTED` / `APPROVAL_CANCELLED` / `APPROVAL_UNAVAILABLE` code, so
+  the model can explain and continue. Grants are one-shot.
+- **Answerer chain** — implement `hitl.QuestionAnswerer` and/or
+  `hitl.ApprovalAnswerer` (`hitl.Responder` combines both). They can be ioc
+  components collected into the service's `Answerers` slice, or attached to a
+  run through `hitl.WithResponder` / `WithQuestionAnswerer` /
+  `WithApprovalAnswerer` (for example by an HTTP channel that sends an
+  interaction SSE frame and waits for the answer POST). Context answerers run
+  first; returning `hitl.ErrNotHandled` delegates to the next. Approvals with
+  no answerer become `unavailable`; questions return `hitl.ErrNoAnswerer`.
+- **Audit/correlation** — services emit `question.asked`/`question.answered` and
+  `approval.asked`/`approval.decided` records to `hitl.Auditor`s. Approval
+  asked/decided pairs share a `RequestID`; records carry `SessionID`, `RunID`,
+  tool/call/reason/arguments and outcome. `adkruntime` attaches
+  `kernel.RunInfo{RequestID, SessionID}` from `kernel.Request` so services fill
+  identity automatically. Approval grants are never derived from
+  `ask_user_question` answers; the middleware is the only authorization path.
+
+Blocking is a deliberate first-phase choice (DSH itself blocks tool calls in its
+question/approval seams). It keeps session commits natural and needs no new
+kernel resume contract. The trade-off: a run goroutine/connection stays open
+while waiting, a client disconnect cancels the request, and pending interactions
+do not survive process restart. A durable/timed-pending phase would add Eino
+`compose.Interrupt`/`StatefulInterrupt` + `Runner.ResumeWithParams` +
+`CheckPointStore`, which requires a new `kernel.ResumableRuntime`/interrupt event
+and coordination with `session.Plugin`; HITL request/outcome types can be reused.
+
 ## What is implemented (v0.2 scaffold)
 
 The generic `effect`, `events` and `assembly` packages were promoted into go-kid/ioc and removed from this module. Import them from `github.com/go-kid/ioc/ext/...`; ioc is pinned to `v1.6.5-0.20261218161138-bff29b77312b`. Their tests now live in the ioc repository.
 
 | Package | Contents |
 |---|---|
-| `kernel` | `Request`, `Event` (with `StreamID`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
-| `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming, InternalTools})`, `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`, marking tool call/result events for `InternalTools` as `Event.Internal`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
+| `kernel` | `Request`, `Event` (with `StreamID` / `Internal`), `RunInfo` context helper (`WithRunInfo` / `RunInfoFromContext`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
+| `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming, InternalTools})`; injects `kernel.RunInfo{RequestID, SessionID}` into the run context; `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`, marking tool call/result events for `InternalTools` as `Event.Internal`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
 | `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage], Config *Config}` with config prefix `eino.loop` (`internal_tools` defaults to `[compact_context]`); `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
 | `skill` | Eino official skill middleware integration: `DirBackend` scans local `<dir>/*/SKILL.md`; `RemoteBackend` adapts an HTTP central prompt repository (JSON list/get, headers/auth, `ListPath`/`GetPath`); `Component` implements typed `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` using an injected `skill.Backend` or `eino.skill.dirs`; optional `AgentHub` / `ModelHub`; `NewTyped` remains Eino's implementation |
 | `contextmeter` | shared context-window meter: `Meter{Window, Cfg, Estimate}`, config prefix `eino.context` (`window` default 300000), `Snapshot{Window, Used, Remaining, UsedPercent}`; default estimator = rough JSON bytes/4; injectable `Estimator` |
 | `prompt` | `prompt.Static` (BeforeAgent appends stable text/file to instruction); `prompt.Dynamic` (WrapModel appends a Go-templated `<dynamic_context>` tail message for each call; template data `DynamicData{Now, Snapshot}`; never persisted) |
 | `compact` | `compact.Component` typed middleware + always-present `compact_context(handoff)` tool: thresholds 70/90, hidden tail notices, next-model-node `state.Messages` replacement, `session.ReplaceHistory`, verbatim user transcript stored in `Extra`, `Auditor`/`Report` audit; raw tool events marked `Internal` |
+| `hitl` | blocking HITL seams: `Questions` / `Approvals` services, `QuestionAnswerer` / `ApprovalAnswerer` / `Responder`, context-scoped answerers with `WithResponder` / `WithQuestionAnswerer` / `WithApprovalAnswerer`, audit records (`question.asked`/`answered`, `approval.asked`/`decided`), closed outcomes `allowed-once`/`rejected`/`cancelled`/`unavailable`; approvals fail closed |
+| `askuser` | `askuser.Component` typed middleware + `ask_user_question` tool: structured questions, options with explicit `recommended` flag (recommended option first), multi-select, custom/skip answers; blocks on `hitl.Questions.Ask`; tool always present |
+| `approval` | `approval.Component` typed middleware: policy `ask`/`never`, exact tool names + reasons; wraps Invokable/Streamable/Enhanced tool calls; only `allowed-once` runs the tool; one-shot grants; model-visible JSON refusal with `APPROVAL_*` codes; no tool-list change |
 | `stream` | typed layer: `Normalize(kernel.Event) []stream.Event` (skips `Event.Internal`); `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
@@ -276,6 +331,8 @@ backend parsing, RemoteBackend HTTP list/get/auth, and skill middleware
 prompt/tool injection via adkchat, prompt Static/Dynamic tail placement, contextmeter
 snapshots, compact 70/90 thresholds, total handoff/user-transcript state
 replacement, session persistence, auditor reports and Internal event filtering;
+HITL recommendation/validation, answerer precedence, fail-closed approval
+outcomes, side-effect prevention, all four tool-wrapper forms, audit pairs;
 effect/events/assembly cases live in the ioc repo.
 
 ## Non-goals for now
@@ -284,7 +341,7 @@ effect/events/assembly cases live in the ioc repo.
   checkpointing: that is Eino/eino-ext.
 - No concrete HTTP/WeChat/DingTalk channel yet. The channel contract is ready so
   these can be separate packages/plugins.
-- No provider-exact tokenizer or observer sink yet; session has built-in in-memory and single-process file stores only (no database / multi-process backend). Compaction is implemented inside the ReAct loop (`compact`), not as an out-of-band summarization service.
+- No provider-exact tokenizer or observer sink yet; session has built-in in-memory and single-process file stores only (no database / multi-process backend). Compaction is implemented inside the ReAct loop (`compact`), not as an out-of-band summarization service. HITL is blocking and in-process: no durable pending interaction or Eino interrupt/resume path yet.
 - No classic `*schema.Message` / `model.BaseChatModel` compatibility; the model path is agentic-only.
 
 ## v0.2 roadmap (remaining)
@@ -294,12 +351,13 @@ effect/events/assembly cases live in the ioc repo.
    from `kernel.Event`.
 2. Additional durable session backends; session loading, the event-store subset
    and in-loop threshold compaction already live in `session` / `compact`.
-3. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
-4. Channel adapters for WeChat Work / DingTalk.
-5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
+3. HITL transport: channel responder / SSE interaction frames, then durable pending questions and Eino interrupt/resume if needed.
+4. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
+5. Channel adapters for WeChat Work / DingTalk.
+6. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), the HTTP `skill.RemoteBackend`, plus `contextmeter`, stable/dynamic prompt plugins and the in-loop `compact` plugin with audit and internal-event filtering.
+Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), the HTTP `skill.RemoteBackend`, plus `contextmeter`, stable/dynamic prompt plugins, the in-loop `compact` plugin with audit and internal-event filtering, and blocking HITL (`hitl`, `askuser`, `approval`).
 
 Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
@@ -323,6 +381,11 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
   tool call; persistence goes through `session.ReplaceHistory` so old events stay
   append-only. Internal framework tools must be listed in `internal_tools` so
   `Event.Internal` hides them from default renderers.
+- HITL keeps two separate seams: `ask_user_question` gathers information and is
+  never permission; forced tool approval lives in `approval` middleware and only
+  `allowed-once` runs the tool body. Approvals fail closed and grants are one-shot.
+  Answerers may be per-run (context) or ioc components; return `hitl.ErrNotHandled`
+  to delegate along the chain.
 - The raw `kernel.Event` stream stays the source of truth; `stream` and `callback`
   are opt-in convenience layers, not replacements.
 - Observers are read-only taps; renderers/transport writers belong in a channel or

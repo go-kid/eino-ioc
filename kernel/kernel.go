@@ -19,6 +19,28 @@ type Request struct {
 	Metadata  map[string]any
 }
 
+// RunInfo identifies the active Runtime.Run. It is carried in the context passed
+// to a Runtime so plugins/tools (for example HITL question or approval tools)
+// can route interactions and audit records without changing their signatures.
+type RunInfo struct {
+	RequestID string
+	SessionID string
+}
+
+type runInfoKey struct{}
+
+// WithRunInfo attaches the active run identity to ctx.
+func WithRunInfo(ctx context.Context, info RunInfo) context.Context {
+	return context.WithValue(ctx, runInfoKey{}, info)
+}
+
+// RunInfoFromContext returns the run identity attached by the runtime adapter,
+// if any.
+func RunInfoFromContext(ctx context.Context) (RunInfo, bool) {
+	info, ok := ctx.Value(runInfoKey{}).(RunInfo)
+	return info, ok
+}
+
 // EventType is the kind of a standard Runtime output event.
 type EventType string
 

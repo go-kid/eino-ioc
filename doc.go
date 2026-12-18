@@ -35,6 +35,14 @@
 // compact.Auditor receives handoff reports for logs/trace; internal compact tool
 // events are marked kernel.Event.Internal and hidden by stream/callback.
 //
+// The hitl package adds blocking human-in-the-loop seams: askuser.Component
+// registers the model-facing ask_user_question tool (structured questions with
+// an explicit recommended option), while approval.Component enforces
+// system-required, one-shot, fail-closed human approval before matching tool
+// bodies run. Answers are supplied by hitl.QuestionAnswerer/ApprovalAnswerer
+// components or per-run context responders; hitl.Auditor records asked/decided
+// pairs. adkruntime attaches kernel.RunInfo for session/run correlation.
+//
 // The runtime contracts live in package kernel. Messages are
 // *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
 // path is intentionally unsupported. Agent loops are build-time plugins

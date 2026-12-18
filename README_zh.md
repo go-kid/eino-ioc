@@ -27,6 +27,9 @@
 | `contextmeter` | 共享上下文窗口计量：`eino.context.window`（默认 300000）、`Snapshot{Window, Used, Remaining, UsedPercent}`；代码可替换 `Estimator` |
 | `prompt` | `prompt.Static` 把稳定 text/file 追加到提示词开头的 instruction；`prompt.Dynamic` 通过 `WrapModel` 把 Go 模板生成的 `<dynamic_context>` 消息追到模型输入尾部（永不落库） |
 | `compact` | middleware + 始终可见的 `compact_context(handoff)` 工具：70% 软提示、90% 强制压缩、下一模型节点替换 state、`messages_replaced` 持久化、用户消息转录、`Auditor` 审计；内部 tool 事件标 `kernel.Event.Internal` |
+| `hitl` | 阻塞式 HITL seam：`Questions` / `Approvals` 服务、`QuestionAnswerer` / `ApprovalAnswerer` / `Responder` 链、context 级 answerer、`Auditor`；封闭结果 `allowed-once` / `rejected` / `cancelled` / `unavailable`；审批 fail-closed |
+| `askuser` | 模型提问工具 middleware：结构化问题 + options（显式 `recommended` 标记，推荐项排第一）、`multi_select`、自定义答案、跳过语义、阻塞等待；工具始终可见 |
+| `approval` | 系统强制工具审批 middleware（`eino.approval`）：政策 `ask`/`never`、工具名单 + 原因；包装全部四种 Eino tool-call 形式；仅 `allowed-once` 执行工具；拒绝返回带 `APPROVAL_*` code 的模型可见 JSON tool result；审计 asked/decided 成对记录 |
 
 需要 Go 1.22+（agenticopenai 要求 Go 1.22）；实测于 `eino v0.9.24`、`eino-ext/components/model/agenticopenai v0.2.5`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
@@ -250,6 +253,37 @@ eino:
 
 `compact.Auditor`（或 `compact.AuditorFunc`）在交接文档应用后收到 `compact.Report{SessionID, Trigger, Handoff, UserTranscript, WindowTokens, UsedTokens, UsedPercent, ReplacedMessages, Timestamp}`；把 auditor 组件注册进 `compact.Component.Auditors` 即可写日志/trace。默认用户无感知：`compact_context` 的调用/结果事件标为 `kernel.Event.Internal`（raw stream 和 `kernel.Observer` 仍可见，`stream`/`callback` 默认跳过）。`session.Plugin` 永远不会持久化 `Event.Internal` 消息。如果不挂 `session.Plugin`，当前 ReAct loop 仍会替换 state，但 `messages_replaced` 不会跨顶层 run 持久化。
 
+## HITL：提问与工具审批
+
+HITL 沿用 DSH 的拆分：**模型主动提问**与**系统强制审批**是两条独立的 seam。第一版两者都是阻塞式：工具调用等待 answerer 返回，然后在同一个 ReAct loop 中继续；暂未使用 Eino checkpoint/interrupt resume。
+
+```yaml
+eino:
+  approval:
+    policy: ask                # ask | never
+    tools: [delete_file, run_shell]
+    reasons:
+      delete_file: deleting files requires confirmation
+    reason: this tool requires human approval   # fallback reason
+```
+
+注册服务和插件：`&hitl.Questions{}`、`&hitl.Approvals{}`、`&askuser.Component{}`、`&approval.Component{}`（以及 `&adkchat.Loop{}`）。`askuser`/`approval` 由 ioc 注入 `Loop.Handlers`，服务注入到插件里。
+
+- `askuser.Component` 在 `BeforeAgent` 注册一次 `ask_user_question`，工具始终在工具列表中（前缀稳定/可缓存）。调用时阻塞在 `hitl.Questions.Ask`，answerer 返回后作为普通 JSON tool result `{"answers":[...]}` 回到 loop，继续同一个 ReAct 流程。
+  - 每个问题包含 `id`、`question`，可选 `header`、`detail`、`multi_select` 和 `options: [{label, description?, recommended?}]`。
+  - 推荐项用显式字段：`recommended: true`；推荐项必须排第一，且最多一个推荐项；label 不带 `(Recommended)` 后缀。
+  - 回答项 `{id, selected: [...], custom?}`。`selected` 为空且无 `custom` 表示用户跳过；工具描述明确要求不要重试、不要当作许可。
+  - 没有 answerer 时返回结构化错误 tool result `{ "error": "no_user_answerer", ... }`，不会挂起。
+- `approval.Component` 是 typed middleware，不改变工具列表。匹配的工具调用在执行 body 前先调用 `hitl.Approvals.Request`。
+  - 通过 `eino.approval.tools` 配置精确工具名；`policy: ask`（默认）会询问，`policy: never` 直接拒绝且不弹窗（适合 CI/无人值守）。
+  - 结果封闭：`allowed-once`（唯一授权）/`rejected`/`cancelled`/`unavailable`。缺少 answerer、answerer 报错/panic、返回非法结果都变成 `unavailable`（fail-closed）。授权仅一次，下一次调用重新询问。
+  - 非授权结果不会执行工具 body；模型收到普通 JSON tool result，例如 `{"error":"approval_rejected","code":"APPROVAL_REJECTED","message":"the user rejected tool \"delete_file\""}`，可以继续解释。包装覆盖 Invokable / Streamable / Enhanced Invokable / Enhanced Streamable 四种形式。
+- Answerer：实现 `hitl.QuestionAnswerer` 和/或 `hitl.ApprovalAnswerer`（`hitl.Responder` 是组合接口），可以注册为 ioc 组件进入服务的 `Answerers`，也可以按 run 通过 `hitl.WithResponder(ctx, ui)` / `WithQuestionAnswerer` / `WithApprovalAnswerer` 注入。context answerer 优先；返回 `hitl.ErrNotHandled` 交给下一个。审批无 answerer → `unavailable` fail-closed；提问无 answerer → `hitl.ErrNoAnswerer`。
+- 未来的 HTTP channel 可以直接作为 responder：调用 runtime 前设置 `ctx = hitl.WithResponder(ctx, channelResponder)`，answerer 内发 interaction 帧/SSE 事件并等待答案 POST，再返回。客户端断开会通过 context cancel 取消。
+- 审计：把 `hitl.Auditor` 组件注册进服务。记录类型有 `question.asked`/`question.answered`/`approval.asked`/`approval.decided`；审批对共享 `RequestID`，带 `SessionID`、`RunID`、`ToolName`、`CallID`、`Reason`、`Arguments`、`Policy` 和结果。`adkruntime` 会把 `kernel.RunInfo{RequestID, SessionID}` 注入 context，服务自动填充 run/session 身份。
+
+限制：阻塞等待会占用 run goroutine/连接；暂不支持跨进程重启的 pending interaction，也没有 timed `pending` 模式。这些需要 Eino interrupt/resume 或 pending projection 层。
+
 ## Session 加载（`session`）
 
 Session 加载参考 Eino ADK 尚未发布的 0.10 session 契约（查看 `v0.10.0-alpha.35`）：append-only typed event log + replay。eino-ioc 实现当前消息历史所需的最小子集：
@@ -296,6 +330,7 @@ store, _ := session.NewJSONLStore("./sessions")
 - 预算是调用间的软上限，不是请求超时。
 - 上下文用量是估算值（默认 `JSON 字节 / 4`），不是 provider tokenizer；动态提示/压缩阈值可能偶尔提前或滞后触发。硬阈值流程依赖模型遵循 `compact_context(handoff)` 的强制指令。
 - `compact_context` 默认通过 `eino.loop.internal_tools` 隐藏；如果修改 `eino.compact.tool_name`，记得把新名字加进 `internal_tools`，否则内部 tool 事件不会隐藏。
+- HITL 是阻塞式、进程内的，不跨重启持久化；审批不能用 `ask_user_question` 代替，`approval` middleware 是唯一的授权路径。
 - `session.JSONLStore` 仅限单进程（没有跨进程锁/文件锁）；崩溃可能留下不完整的尾行，`LoadEvents` 会带行号报告损坏行，便于检查/截断。session 插件目前只实现 message / messages_replaced 事件，不包含上游的 rollback、branching 等事件类型。
 - 中间层只做初始化后的包装；不要用它改变 `model.AgenticModel` 接口。
 
