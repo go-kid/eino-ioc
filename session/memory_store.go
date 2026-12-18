@@ -26,7 +26,7 @@ func (s *InMemoryStore) LoadEvents(ctx context.Context, sessionID string, req *k
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	filtered, err := selectEvents(s.events[sessionID], req)
+	filtered, err := SelectEvents(s.events[sessionID], req)
 	if err != nil {
 		return nil, err
 	}

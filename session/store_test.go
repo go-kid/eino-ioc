@@ -2,8 +2,12 @@ package session_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
@@ -91,18 +95,18 @@ func TestInMemoryStorePagingFilteringAndErrors(t *testing.T) {
 	}
 }
 
-func TestFileStorePersistsAcrossInstances(t *testing.T) {
+func TestJSONLStorePersistsAcrossInstances(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	store, err := session.NewFileStore(dir)
+	store, err := session.NewJSONLStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AppendEvents(ctx, "weird/session:id", []*kernel.SessionEvent{event("f1", "a"), event("f2", "b")}); err != nil {
 		t.Fatal(err)
 	}
-	// A fresh store instance reads the persisted file.
-	store2, err := session.NewFileStore(dir)
+	// A fresh store instance reads the persisted JSONL file.
+	store2, err := session.NewJSONLStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,5 +133,115 @@ func TestFileStorePersistsAcrossInstances(t *testing.T) {
 	empty, err := store2.LoadEvents(ctx, "unknown", nil)
 	if err != nil || len(empty.Events) != 0 {
 		t.Fatalf("unknown session = %+v, %v", empty, err)
+	}
+}
+
+func jsonlFile(t *testing.T, dir string) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("jsonl files = %v, err=%v", files, err)
+	}
+	return files[0]
+}
+
+func TestJSONLStoreIsAppendOnlyLineOrientedLog(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := session.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendEvents(ctx, "s1", []*kernel.SessionEvent{event("a", "one"), event("b", "two")}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(jsonlFile(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(first), "\n") {
+		t.Fatalf("file does not end with newline: %q", first)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(first), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("lines = %d, want 2", len(lines))
+	}
+	var ev kernel.SessionEvent
+	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil || ev.EventID != "a" || ev.Kind != kernel.SessionEventMessage {
+		t.Fatalf("line 0 = %q err=%v", lines[0], err)
+	}
+	if err := store.AppendEvents(ctx, "s1", []*kernel.SessionEvent{event("c", "three")}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(jsonlFile(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(second), string(first)) {
+		t.Fatal("existing JSONL lines were rewritten; log must be append-only")
+	}
+	lines = strings.Split(strings.TrimSuffix(string(second), "\n"), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("lines after append = %d, want 3", len(lines))
+	}
+}
+
+func TestJSONLStoreRepairsMissingFinalNewline(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := session.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendEvents(ctx, "s1", []*kernel.SessionEvent{event("a", "one")}); err != nil {
+		t.Fatal(err)
+	}
+	path := jsonlFile(t, dir)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytesTrimSuffixNewline(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendEvents(ctx, "s1", []*kernel.SessionEvent{event("b", "two")}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := store.LoadEvents(ctx, "s1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Events) != 2 || res.Events[1].EventID != "b" {
+		t.Fatalf("events after repairing newline = %+v", res.Events)
+	}
+}
+
+func bytesTrimSuffixNewline(data []byte) []byte {
+	for len(data) > 0 && (data[len(data)-1] == '\n' || data[len(data)-1] == '\r') {
+		data = data[:len(data)-1]
+	}
+	return data
+}
+
+func TestJSONLStoreRejectsMalformedLine(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := session.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendEvents(ctx, "s1", []*kernel.SessionEvent{event("a", "one")}); err != nil {
+		t.Fatal(err)
+	}
+	path := jsonlFile(t, dir)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, []byte("not-json\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadEvents(ctx, "s1", nil); err == nil {
+		t.Fatal("expected error for malformed JSONL line")
 	}
 }

@@ -59,9 +59,10 @@ func validateNewEvents(existingIDs map[string]struct{}, events []*kernel.Session
 	return nil
 }
 
-// selectEvents applies Kinds, After, Reverse and Limit to an ordered event
-// slice. It is the shared pagination rule for the built-in stores.
-func selectEvents(events []*kernel.SessionEvent, req *kernel.LoadSessionEventsRequest) ([]*kernel.SessionEvent, error) {
+// SelectEvents applies Kinds, After, Reverse and Limit to an ordered event
+// slice. It is the shared pagination rule for the built-in stores; custom
+// database/object-store adapters can call it to reuse the same cursor semantics.
+func SelectEvents(events []*kernel.SessionEvent, req *kernel.LoadSessionEventsRequest) ([]*kernel.SessionEvent, error) {
 	if req == nil {
 		req = &kernel.LoadSessionEventsRequest{}
 	}

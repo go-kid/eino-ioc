@@ -85,7 +85,7 @@ runtime or a channel.
 | Concern | Seam | Where it plugs in | Built today |
 |---|---|---|---|
 | Ingress protocols | `kernel.Channel` | outside the runtime | interface only |
-| Session state | `kernel.SessionEventStore` | runtime plugin (`session.Plugin`) | ✅ `session.InMemoryStore` / `session.FileStore`, replay, optional compaction, streaming aggregation |
+| Session state | `kernel.SessionEventStore` | runtime plugin (`session.Plugin`) | ✅ `session.JSONLStore` / `session.InMemoryStore`, replay, optional compaction, streaming aggregation |
 | Context compaction | `kernel.Compactor` | before `Runtime.Run` / runtime plugin | interface only |
 | Logs / traces / metrics | `kernel.Observer` | runtime plugin (`observer.Plugin`) | ✅ hook wiring; no built-in sink yet |
 | Agent loop | `kernel.Loop` | build time: constructs the Runtime | ✅ `loop/adkchat` (ChatModelAgent: chat / ReAct) |
@@ -156,8 +156,14 @@ The session contract follows Eino ADK's unreleased 0.10 work (inspected at
 The generic parameter is dropped because eino-ioc only persists
 `*schema.AgenticMessage`.
 
-- `session.InMemoryStore` (zero value usable) and `session.FileStore` (one JSON
-  file per session, atomic rewrite, single-process) implement the store.
+- `session.JSONLStore` is the file store plugin: one append-only
+  `<dir>/<hex(sessionID)>.jsonl` per session, one `SessionEvent` per line,
+  `O_APPEND` + `fsync`, existing lines never rewritten (single-process).
+  `session.InMemoryStore` is the zero-value test store; `FileStore` / `NewFileStore`
+  are aliases for the JSONL store.
+- Any database/object-store adapter only implements `kernel.SessionEventStore`
+  (`LoadEvents` / `AppendEvents`) and is passed to `session.Plugin.Store`;
+  `session.SelectEvents` reuses `After` / `Limit` / `Reverse` / `Kinds` semantics.
 - `session.ReplayMessages` applies message and replacement events;
   `session.LoadMessages` follows `Next` pages.
 - `session.Plugin` is a `kernel.RuntimePlugin`: it loads `req.SessionID` history,
@@ -181,7 +187,7 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | `stream` | typed layer: `Normalize(kernel.Event) []stream.Event`; `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
-| `session` | `SessionEventStore` contract implementation: `InMemoryStore`, `FileStore`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`) |
+| `session` | `SessionEventStore` contract implementation: `JSONLStore` (append-only JSONL file plugin), `InMemoryStore`, `SelectEvents`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`) |
 | `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` and ioc closes it with the app. |
 | `ioc/ext/events` (promoted to ioc) | Typed dispatchers: `Event[T]`, `Waterfall[T]`, `Bail[T,R]`, `Serial[T,R]`; registrations return disposers. |
 | `ioc/ext/assembly` (promoted to ioc) | `Bundle` → `Profile` → `Patch` layering; YAML `ParseBundle`/`ParsePatch`; `Build(ctx, lines, factories)` → `[]any` for `app.SetComponents`. |
@@ -243,3 +249,5 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
   `messages_replaced` event after compaction; never rewrite old events.
 - Keep `session.Plugin` isolated: when Eino 0.10's runner session support is
   available, replace the plugin and keep the store contract.
+- Storage backends are only adapters over `kernel.SessionEventStore`; JSONL is the
+  reference file plugin, a database store should not change session.Plugin.

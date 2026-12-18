@@ -22,7 +22,7 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `stream` | Typed consumer layer: `Normalize(kernel.Event)` → `stream.Event` (`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`); `Run` accumulates a `stream.Result` |
 | `callback` | Thin callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` — a `kernel.RuntimePlugin` that invokes `kernel.Observer` (`OnRunStart` / `OnEvent` / `OnRunEnd`) around each Run |
-| `session` | Session history loading: `kernel.SessionEventStore` (event log), `session.InMemoryStore` / `session.FileStore`, `session.Plugin` runtime plugin, `ReplayMessages` / `LoadMessages` helpers |
+| `session` | Session history loading: `kernel.SessionEventStore` (event log), `session.JSONLStore` / `session.InMemoryStore`, `session.Plugin` runtime plugin, `ReplayMessages` / `LoadMessages` helpers |
 
 Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
@@ -245,14 +245,15 @@ type SessionEventStore interface {
 
 `LoadSessionEventsRequest` carries `After`, `Limit`, `Reverse`, `Kinds` like upstream. `session.ReplayMessages` applies message and replacement events; `session.LoadMessages` follows `Next` pages.
 
-- `session.InMemoryStore` (zero value usable) and `session.FileStore` (one JSON file per session, process-local, atomic rewrite) implement `kernel.SessionEventStore`.
+- `session.JSONLStore` (the file store plugin) writes one append-only JSON Lines file per session at `<dir>/<hex(sessionID)>.jsonl`: one JSON-encoded `SessionEvent` per line, appended with `O_APPEND` and fsynced; existing lines are never rewritten. `session.InMemoryStore` (zero value usable) is the test/prototype store. Both implement `kernel.SessionEventStore`; `FileStore` / `NewFileStore` remain aliases for the JSONL store.
+- Any database or object-store adapter only needs to implement `kernel.SessionEventStore` (`LoadEvents` / `AppendEvents`) and pass the store to `session.Plugin.Store`; `session.SelectEvents` can be reused for the `After` / `Limit` / `Reverse` / `Kinds` cursor semantics.
 - `session.Plugin` implements `kernel.RuntimePlugin`: on `req.SessionID` it loads history, prepends it to `req.Messages`, optionally runs `Compactor`, runs the runtime, then appends the new input/output events after a successful run. Runs for the same session are serialized inside the process.
 - Streaming output is aggregated for history with `Event.StreamID` (set by `adkruntime` for each MessageOutput stream) and `schema.ConcatAgenticMessages`; caller-facing events are unchanged.
 - If `Store` is nil or `SessionID` is empty, the plugin is a pass-through. The caller's request is not mutated.
 - When Eino 0.10 is released, the plan is to feed the runner's native session support and retire `session.Plugin`; the event/store names intentionally mirror upstream so the migration stays localized.
 
 ```go
-store, _ := session.NewFileStore("./sessions")
+store, _ := session.NewJSONLStore("./sessions")
 // Register store, &session.Plugin{} and &observer.Plugin{} as ioc components.
 // A host with Plugins []kernel.RuntimePlugin `wire:""` receives both plugins.
 ```
@@ -265,7 +266,7 @@ store, _ := session.NewFileStore("./sessions")
 - `reasoning_effort` is passed through as an `ExtraFields` top-level field; provider-specific values are not validated.
 - For agentic messages, `TypedMessageVariant.AgenticRole` carries the role; tool calls/results are content blocks, so there is no separate `ToolName` on `kernel.Event`.
 - The budget is a soft cap between calls; it is not a request timeout.
-- `session.FileStore` is single-process only (no cross-process lock); it rewrites a session's JSON file atomically. The session plugin implements only message / messages_replaced events, not upstream rollback, branching or other event kinds.
+- `session.JSONLStore` is single-process only (no cross-process lock or file locking). A crash can leave a partial trailing line; `LoadEvents` reports malformed lines with their line number for inspection/truncation. The session plugin implements only message / messages_replaced events, not upstream rollback, branching or other event kinds.
 - The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.AgenticModel` interface.
 
 ## Development

@@ -10,12 +10,15 @@ import (
 )
 
 type sessionHost struct {
-	Store   *session.InMemoryStore `wire:""`
+	Store   *session.JSONLStore    `wire:""`
 	Plugins []kernel.RuntimePlugin `wire:""`
 }
 
 func TestSessionPluginWiresWithIOC(t *testing.T) {
-	store := session.NewInMemoryStore()
+	store, err := session.NewJSONLStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	host := &sessionHost{}
 	a, err := ioc.Run(app.SetComponents(host, store, &session.Plugin{}))
 	if err != nil {

@@ -22,7 +22,7 @@
 | `stream` | 类型化消费层：`Normalize(kernel.Event)` → `stream.Event`（`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`）；`Run` 累积 `stream.Result` |
 | `callback` | 回调薄封装：`callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` —— `kernel.RuntimePlugin`，每次 Run 调用 `kernel.Observer` 的 `OnRunStart` / `OnEvent` / `OnRunEnd` |
-| `session` | Session 历史加载：`kernel.SessionEventStore` 事件日志、`session.InMemoryStore` / `session.FileStore`、`session.Plugin` runtime 插件、`ReplayMessages` / `LoadMessages` 辅助函数 |
+| `session` | Session 历史加载：`kernel.SessionEventStore` 事件日志、`session.JSONLStore` / `session.InMemoryStore`、`session.Plugin` runtime 插件、`ReplayMessages` / `LoadMessages` 辅助函数 |
 
 需要 Go 1.22+（agenticopenai 要求 Go 1.22）；实测于 `eino v0.9.24`、`eino-ext/components/model/agenticopenai v0.2.5`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
@@ -182,14 +182,15 @@ type SessionEventStore interface {
 
 `LoadSessionEventsRequest` 带上游同样的 `After`、`Limit`、`Reverse`、`Kinds`；`session.ReplayMessages` 应用 message / replacement 事件，`session.LoadMessages` 沿 `Next` 翻页。
 
-- `session.InMemoryStore`（零值可用）与 `session.FileStore`（每个 session 一个 JSON 文件、进程内、原子重写）实现 `kernel.SessionEventStore`。
+- `session.JSONLStore`（文件存储插件）：每个 session 一个 append-only 的 JSON Lines 文件 `<dir>/<hex(sessionID)>.jsonl`，每行一个 `SessionEvent` JSON，`O_APPEND` 写入并 `fsync`，已有行永不改写；`session.InMemoryStore`（零值可用）用于测试/原型。两者都实现 `kernel.SessionEventStore`；`FileStore` / `NewFileStore` 是 JSONL 存储的兼容别名。
+- 之后无论接数据库还是对象存储，只需实现 `kernel.SessionEventStore`（`LoadEvents` / `AppendEvents`）并传给 `session.Plugin.Store`；`session.SelectEvents` 可复用 `After` / `Limit` / `Reverse` / `Kinds` 游标语义。
 - `session.Plugin` 实现 `kernel.RuntimePlugin`：按 `req.SessionID` 加载历史，前置到 `req.Messages`，可选执行 `Compactor`，运行 runtime，成功后追加本轮输入/输出事件；同一 session 在进程内串行执行。
 - 流式输出用 `Event.StreamID`（`adkruntime` 为每个 MessageOutput 流设置）＋ `schema.ConcatAgenticMessages` 聚合后写入历史；调用方收到的事件流不变。
 - `Store == nil` 或 `SessionID == ""` 时为 pass-through，不修改调用方的 request。
 - Eino 0.10 正式发布后，计划把存储交给 runner 原生 session 支持并退役 `session.Plugin`；事件/存储命名刻意与上游一致，迁移保持局部化。
 
 ```go
-store, _ := session.NewFileStore("./sessions")
+store, _ := session.NewJSONLStore("./sessions")
 // 把 store、&session.Plugin{}、&observer.Plugin{} 注册为 ioc 组件；
 // Plugins []kernel.RuntimePlugin `wire:""` 的宿主会同时收到这两个插件。
 ```
@@ -202,7 +203,7 @@ store, _ := session.NewFileStore("./sessions")
 - `reasoning_effort` 经 `ExtraFields` 作为顶层字段透传；provider 特有值不做校验。
 - agentic 消息的角色在 `TypedMessageVariant.AgenticRole`；工具调用/结果是 content blocks，所以 `kernel.Event` 不再单独带 `ToolName`。
 - 预算是调用间的软上限，不是请求超时。
-- `session.FileStore` 仅限单进程（没有跨进程锁），每个 session 的 JSON 文件原子重写；session 插件目前只实现 message / messages_replaced 事件，不包含上游的 rollback、branching 等事件类型。
+- `session.JSONLStore` 仅限单进程（没有跨进程锁/文件锁）；崩溃可能留下不完整的尾行，`LoadEvents` 会带行号报告损坏行，便于检查/截断。session 插件目前只实现 message / messages_replaced 事件，不包含上游的 rollback、branching 等事件类型。
 - 中间层只做初始化后的包装；不要用它改变 `model.AgenticModel` 接口。
 
 ## 开发与许可
