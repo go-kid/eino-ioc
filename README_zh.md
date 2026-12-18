@@ -13,11 +13,11 @@
 | `TokenBudget` / `BudgetModel` | 总 token 预算护栏，每次调用前检查 |
 | `NewBudgetPostProcessor` | 一次生成 post-processor + 所有模型共享的预算 |
 
-需要 Go 1.21+；实测于 `eino v0.9.24`、`eino-ext/components/model/openai v0.1.13`、`go-kid/ioc v1.6.4`。
+需要 Go 1.21+；实测于 `eino v0.9.24`、`eino-ext/components/model/openai v0.1.13`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
 > **v0.2 方向**：eino-ioc 是 Eino agent 外围的插件化装配壳 —— **channel + runtime**，加上可替换的插件缝（session、压缩、observer、模型中间层）。契约与路线图见 [docs/architecture.md](docs/architecture.md)。
 
-本版新增：`kernel`（Request/Event/Runtime/Channel 契约）、`adkruntime`（Eino ADK 适配器）、`effect`（可逆 scope）、`events`（typed emit/waterfall/bail/serial）、`assembly`（bundle/profile/patch + 工厂装配）。
+本版新增：`kernel`（Request/Event/Runtime/Channel 契约）、`adkruntime`（Eino ADK 适配器）。通用的 `effect`、`events`、`assembly` 已反哺到 go-kid/ioc，现在位于 `github.com/go-kid/ioc/ext/effect`、`.../ext/events`、`.../ext/assembly`（本模块锁定 ioc `v1.6.5-0.20261218161138-bff29b77312b`）。
 
 ## 安装
 

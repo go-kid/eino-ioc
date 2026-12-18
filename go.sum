@@ -46,8 +46,8 @@ github.com/gabriel-vasile/mimetype v1.4.3/go.mod h1:d8uq/6HKRL6CGdk+aubisF/M5GcP
 github.com/getsentry/raven-go v0.2.0/go.mod h1:KungGk8q33+aIAZUIVWZDr2OfAEBsO49PX4NzFV5kcQ=
 github.com/go-check/check v0.0.0-20180628173108-788fd7840127 h1:0gkP6mzaMqkmpcJYCFOLkIBwI7xFExG03bbkOkCvUPI=
 github.com/go-check/check v0.0.0-20180628173108-788fd7840127/go.mod h1:9ES+weclKsC9YodN5RgxqK/VD9HM9JsCSh7rNhMZE98=
-github.com/go-kid/ioc v1.6.4 h1:jwIj5Sb3BDSwftAr2Crroogl0rMZrGzkSKAyJFKj61o=
-github.com/go-kid/ioc v1.6.4/go.mod h1:YCQ409hcqZ6M6mRYL8Q9wc5oBdJBnhqbE19H5Uff+Bo=
+github.com/go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b h1:jj4i21Wl0+l8tFV3bdJ75ypF1Llk5BrZwJtSthsRlRA=
+github.com/go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b/go.mod h1:YCQ409hcqZ6M6mRYL8Q9wc5oBdJBnhqbE19H5Uff+Bo=
 github.com/go-kid/properties v0.0.6 h1:Z4s7aEIp/2FaZUr07DzK8E4NBJSQfRgQqEX14lt4wVQ=
 github.com/go-kid/properties v0.0.6/go.mod h1:FY1qbVzsNEwMyN9J8xBseY3e35wsB7OGcm62exek99w=
 github.com/go-kid/strconv2 v0.0.2 h1:z9nTJOCNWXwPBF6jm/v28yve1C5tlv/NhMJuVVIAbtA=

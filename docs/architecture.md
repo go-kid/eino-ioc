@@ -107,19 +107,20 @@ func (s *Server) AfterPropertiesSet(ctx context.Context) error {
 
 ## What is implemented (v0.2 scaffold)
 
+The generic `effect`, `events` and `assembly` packages were promoted into go-kid/ioc and removed from this module. Import them from `github.com/go-kid/ioc/ext/...`; ioc is pinned to `v1.6.5-0.20261218161138-bff29b77312b`. Their tests now live in the ioc repository.
+
 | Package | Contents |
 |---|---|
 | `kernel` | `Request`, `Event`, `Runtime`, `Channel`, `RuntimePlugin`, `Chain`, `SessionStore`, `Compactor`, `Observer` |
 | `adkruntime` | `New(ctx, &Config{Agent, EnableStreaming})`, `FromRunner`, `Run` mapping ADK `AgentEvent` → `kernel.Event`; tests with a real `adk.ChatModelAgent` + stub model |
-| `effect` | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` in an ioc component and ioc calls `CloseWithContext` automatically at app close. Add-after-close runs immediately. |
-| `events` | Typed dispatchers: `Event[T]` (sequential/parallel emit), `Waterfall[T]` (middleware chain, `Prepend`, short-circuit), `Bail[T,R]` (first stop wins), `Serial[T,R]` (last result). All registrations return disposers. A dispatcher instance is itself an ioc component injectable by its concrete type. |
-| `assembly` | DSH-style bundle/profile/patch layering: `Bundle` → `Profile` → `Resolve`; ops `insert/update/replace/remove/enable/disable`; YAML `ParseBundle`/`ParsePatch`; deep config merge; `Build(ctx, lines, factories)` calls a factory per enabled line and returns `[]any` for `app.SetComponents`. Duplicate ids and bad anchors are errors. Disabled lines stay in the tree (visible, explicit) but are not built. |
+| `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` in an ioc component and ioc calls `CloseWithContext` automatically at app close. Add-after-close runs immediately. |
+| `ioc/ext/events` (promoted to ioc) | Typed dispatchers: `Event[T]` (sequential/parallel emit), `Waterfall[T]` (middleware chain, `Prepend`, short-circuit), `Bail[T,R]` (first stop wins), `Serial[T,R]` (last result). All registrations return disposers. A dispatcher instance is itself an ioc component injectable by its concrete type. |
+| `ioc/ext/assembly` (promoted to ioc) | DSH-style bundle/profile/patch layering: `Bundle` → `Profile` → `Resolve`; ops `insert/update/replace/remove/enable/disable`; YAML `ParseBundle`/`ParsePatch`; deep config merge; `Build(ctx, lines, factories)` calls a factory per enabled line and returns `[]any` for `app.SetComponents`. Duplicate ids and bad anchors are errors. Disabled lines stay in the tree (visible, explicit) but are not built. |
 | root `einoioc` | `ChatModelComponent`, `QualifiedModel`, `ModelPostProcessor`, `CountingModel`, `TokenBudget` / `BudgetModel` |
 
 Tests: `go test ./... -count=1` covers kernel plugin ordering, ADK message
 mapping, ADK streaming chunks, usage forwarding, empty-request rejection,
-effect LIFO/disposer/ioc-close, event modes + disposers, bundle/patch layering
-and factory build.
+kernel/adkruntime cases here; effect/events/assembly cases live in the ioc repo.
 
 ## Non-goals for now
 
@@ -142,8 +143,7 @@ and factory build.
 5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: `effect` (reversible scope), `events` (typed emit /
-waterfall / bail / serial), `assembly` (bundle/profile/patch + factory build).
+Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
 ## Rules of thumb
 

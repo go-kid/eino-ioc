@@ -5,8 +5,7 @@ go 1.21
 require (
 	github.com/cloudwego/eino v0.9.24
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
-	github.com/go-kid/ioc v1.6.4
-	gopkg.in/yaml.v3 v3.0.1
+	github.com/go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b
 )
 
 require (
@@ -70,4 +69,5 @@ require (
 	golang.org/x/sys v0.29.0 // indirect
 	golang.org/x/text v0.22.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 )

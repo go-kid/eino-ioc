@@ -6,7 +6,7 @@
 
 > **v0.2 direction**: eino-ioc is the pluginized assembly shell around Eino agents — **channel + runtime** plus replaceable plugin seams (sessions, compaction, observer, model middleware). See [docs/architecture.md](docs/architecture.md) for contracts and the roadmap.
 
-New in this scaffold: `kernel` (Request/Event/Runtime/Channel seams), `adkruntime` (Eino ADK adapter), `effect` (reversible scope), `events` (typed emit/waterfall/bail/serial), `assembly` (bundle/profile/patch + factory build).
+New in this scaffold: `kernel` (Request/Event/Runtime/Channel seams) and `adkruntime` (Eino ADK adapter). The generic `effect`, `events` and `assembly` packages were promoted to go-kid/ioc and now live at `github.com/go-kid/ioc/ext/effect`, `.../ext/events` and `.../ext/assembly` (this module pins ioc `v1.6.5-0.20261218161138-bff29b77312b`).
 
 `eino-ioc` does not replace either framework. It is a small set of glue for the places where their abstractions meet:
 
@@ -19,7 +19,7 @@ New in this scaffold: `kernel` (Request/Event/Runtime/Channel seams), `adkruntim
 | `TokenBudget`, `BudgetModel` | A total-token budget guard, checked before each model call |
 | `NewBudgetPostProcessor` | Convenience: one post-processor + one budget shared by all chat models |
 
-Requires Go 1.21+. Developed and tested against `eino v0.9.24`, `eino-ext/components/model/openai v0.1.13` and `go-kid/ioc v1.6.4`.
+Requires Go 1.21+. Developed and tested against `eino v0.9.24`, `eino-ext/components/model/openai v0.1.13` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
 ## Install
 
