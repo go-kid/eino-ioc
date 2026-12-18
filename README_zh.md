@@ -17,7 +17,7 @@
 | `TokenBudget` / `BudgetModel` | 总 token 预算护栏，每次调用前检查 |
 | `NewBudgetPostProcessor` | 一次生成 post-processor + 所有模型共享的预算 |
 | `loop/adkchat.Loop` | 内置 `kernel.Loop` 插件：用注入的 AgenticModel、工具和 `eino.loop` 配置构建 ADK `TypedChatModelAgent`（无工具是 chat，有工具是 ReAct） |
-| `skill` | 官方 Eino skill middleware 集成：`skill.DirBackend` 扫描 `<dir>/*/SKILL.md`；`skill.Component` 是可注入的 typed middleware（backend 或 `eino.skill.dirs`），通过 `adkchat.Loop.Handlers` 接入 |
+| `skill` | 官方 Eino skill middleware 集成：`skill.DirBackend` 扫描 `<dir>/*/SKILL.md`，`skill.RemoteBackend` 通过 HTTP 调中央提示词仓库；`skill.Component` 是可注入的 typed middleware（backend 或 `eino.skill.dirs`），通过 `adkchat.Loop.Handlers` 接入 |
 | `adkruntime` | 底层适配器：typed ADK `Runner`（`*schema.AgenticMessage`）→ `kernel.Runtime` |
 | `kernel` | 契约：`Request`、`Event`、`Runtime`、`Loop`、`Channel`、`RuntimePlugin`、`SessionEventStore`、`Compactor`、`Observer` |
 | `stream` | 类型化消费层：`Normalize(kernel.Event)` → `stream.Event`（`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`）；`Run` 累积 `stream.Result` |
@@ -167,6 +167,7 @@ Eino 官方 `adk/middlewares/skill` 会注入 Skills System instruction 和一�
 
 - `skill.DirBackend`：本地目录 backend。与 Eino filesystem skill backend 相同，只扫描每个配置目录的一级子目录并读取 `<dir>/<skill>/SKILL.md`；YAML frontmatter 解析 `name`、`description`、`context`、`agent`、`model`，正文成为 `Skill.Content`。多个目录会合并；重名、缺少 name、frontmatter 非法都会报错。它直接实现 Eino 的 `skill.Backend`，不依赖较重的 eino-ext local filesystem backend。
 - `skill.Component`：内嵌 `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` 的 ioc 组件。初始化时用注入的 `skill.Backend`（优先）或 `eino.skill.dirs`（走 `DirBackend`）构建 `skill.NewTyped`。`AgentHub` / `ModelHub` 可选注入，用于 `fork` / `fork_with_context`；inline 模式不需要。
+- `skill.RemoteBackend`：面向中央 skill / 提示词仓库的 HTTP 适配器。配置：`BaseURL`、`HTTPClient`、`Headers`（Bearer token 等）、`ListPath`（默认 `/skills`）与 `GetPath`（默认 `/skills/{name}`，`{name}` 会被 URL 转义）。`List` 接受 frontmatter 对象的 JSON 数组或 `{"skills":[...]}`；`Get` 读取扁平对象：frontmatter 字段 + `content` + 可选 `base_directory`。非 2xx 会报错。若仓库格式不同，直接实现 Eino 的 `skill.Backend`。
 - `adkchat.Loop.Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]`（可选 ioc slice）会传给 `TypedChatModelAgentConfig.Handlers`；注册 `&skill.Component{}` 即自动挂载。
 
 ```yaml
@@ -183,7 +184,20 @@ ioc.Run(app.SetComponents(
 ), ...)
 ```
 
-自定义 backend 只需实现 Eino 的 `skill.Backend`（作为组件注入 `skill.Component.Backend`）：
+通过 HTTP 中央仓库适配：
+
+```go
+remote, err := skill.NewRemoteBackend(&skill.RemoteBackendConfig{
+	BaseURL: "https://prompts.example.com/api",
+	Headers: http.Header{"Authorization": []string{"Bearer " + token}},
+})
+if err != nil {
+	panic(err)
+}
+ioc.Run(app.SetComponents(host, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, &skill.Component{Backend: remote}), ...)
+```
+
+其他自定义 backend 只需实现 Eino 的 `skill.Backend`（作为组件注入 `skill.Component.Backend`）：
 
 ```go
 type MyBackend struct{}
@@ -233,7 +247,7 @@ store, _ := session.NewJSONLStore("./sessions")
 - 只支持 agentic 路径：`model.AgenticModel`、`*schema.AgenticMessage`、`adk.TypedRunner[*schema.AgenticMessage]`；旧 `model.BaseChatModel` / `*schema.Message` 兼容已移除。
 - `ChatModelComponent` 使用 `agenticopenai.NewChatModel`（Chat Completions）适配器，固定前缀 `eino.chat`；尚未接入 `agenticopenai.NewResponsesModel`。
 - `adkchat.Loop` 固定前缀 `eino.loop`，插件名 `adk-chat`，并接受可选 middleware `Handlers`；新 loop 就是新的 `kernel.Loop` 实现。
-- Skill：`skill.DirBackend` 直接扫描本地目录（不依赖 eino-ext local filesystem backend）；fork 模式需要 `AgentHub` / `ModelHub`；skill 的辅助文件只有在你额外挂上 Eino filesystem middleware 后才可访问。
+- Skill：`skill.DirBackend` 直接扫描本地目录，`skill.RemoteBackend` 走一个有文档的 HTTP JSON 契约（list + get）；fork 模式需要 `AgentHub` / `ModelHub`；skill 的辅助文件只有在你额外挂上 Eino filesystem middleware 后才可访问。
 - `reasoning_effort` 经 `ExtraFields` 作为顶层字段透传；provider 特有值不做校验。
 - agentic 消息的角色在 `TypedMessageVariant.AgenticRole`；工具调用/结果是 content blocks，所以 `kernel.Event` 不再单独带 `ToolName`。
 - 预算是调用间的软上限，不是请求超时。

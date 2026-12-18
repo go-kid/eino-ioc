@@ -37,6 +37,10 @@ type FrontMatter = einoskill.FrontMatter
 // Skill is a loaded skill definition.
 type Skill = einoskill.Skill
 
+// ContextMode is Eino's skill execution mode (inline by default, fork or
+// fork_with_context for sub-agent execution).
+type ContextMode = einoskill.ContextMode
+
 const skillFileName = "SKILL.md"
 
 // DirBackend loads skills from local directories. Only immediate subdirectories

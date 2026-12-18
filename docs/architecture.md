@@ -186,6 +186,12 @@ the skill tool and inline/fork execution. eino-ioc adds the plugin wiring:
   markdown body). Multiple dirs are merged; duplicate / nameless / malformed
   skills are errors. It reads files directly, avoiding the eino-ext local
   filesystem backend dependency.
+- `skill.RemoteBackend` is another `skill.Backend`: `GET <BaseURL><ListPath>`
+  (default `/skills`) accepts `[...]` or `{"skills":[...]}` frontmatter objects;
+  `GET <BaseURL><GetPath>` (default `/skills/{name}`, URL-escaped) returns a flat
+  skill object with `content` and optional `base_directory`. `Headers` carries
+  auth, `HTTPClient` is configurable, non-2xx is an error. A central prompt
+  repository with another wire format can implement `skill.Backend` directly.
 - `skill.Component` embeds `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]`.
   Its `AfterPropertiesSet` builds `skill.NewTyped` from an injected
   `skill.Backend` (precedence) or `eino.skill.dirs` (`DirBackend`); optional
@@ -203,7 +209,7 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | `kernel` | `Request`, `Event` (with `StreamID`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
 | `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming})`, `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
 | `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage], Config *Config}` with config prefix `eino.loop`; `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
-| `skill` | Eino official skill middleware integration: `DirBackend` scans local `<dir>/*/SKILL.md` (parses YAML frontmatter into Eino `skill.FrontMatter`); `Component` implements typed `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` using an injected `skill.Backend` or `eino.skill.dirs`; optional `AgentHub` / `ModelHub`; `NewTyped` remains Eino's implementation |
+| `skill` | Eino official skill middleware integration: `DirBackend` scans local `<dir>/*/SKILL.md`; `RemoteBackend` adapts an HTTP central prompt repository (JSON list/get, headers/auth, `ListPath`/`GetPath`); `Component` implements typed `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` using an injected `skill.Backend` or `eino.skill.dirs`; optional `AgentHub` / `ModelHub`; `NewTyped` remains Eino's implementation |
 | `stream` | typed layer: `Normalize(kernel.Event) []stream.Event`; `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
@@ -217,8 +223,9 @@ Tests: `go test ./... -count=1` covers kernel plugin ordering, typed ADK agentic
 message mapping, agentic streaming chunks, usage forwarding, empty-request
 rejection, adkchat loop plugin injection/Build, stream normalization/aggregation,
 callback dispatch/error stop, observer plugin hooks, session replay, stores,
-history load/save, streaming aggregation, compaction and ioc wiring, and skill
-backend parsing plus skill middleware prompt/tool injection via adkchat;
+history load/save, streaming aggregation, compaction and ioc wiring, skill
+backend parsing, RemoteBackend HTTP list/get/auth, and skill middleware
+prompt/tool injection via adkchat;
 effect/events/assembly cases live in the ioc repo.
 
 ## Non-goals for now
@@ -243,7 +250,7 @@ effect/events/assembly cases live in the ioc repo.
 5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), and built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`).
+Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), and the HTTP `skill.RemoteBackend`.
 
 Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
@@ -271,7 +278,8 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
 - Keep `session.Plugin` isolated: when Eino 0.10's runner session support is
   available, replace the plugin and keep the store contract.
 - Skills stay Eino-official: `skill.Component` only builds `adk/middlewares/skill`
-  middleware; custom skill backends implement Eino's `skill.Backend` and are
-  injected through `Component.Backend`.
+  middleware; `DirBackend` and `RemoteBackend` are two `skill.Backend` adapters,
+  and any other backend (database, object store, custom HTTP API) is injected
+  through `Component.Backend` without touching the loop or middleware.
 - Storage backends are only adapters over `kernel.SessionEventStore`; JSONL is the
   reference file plugin, a database store should not change session.Plugin.
