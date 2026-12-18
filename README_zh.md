@@ -247,7 +247,7 @@ eino:
   - 模型调用 `compact_context(handoff=...)` 后，在同一个 ReAct loop 的**下一个模型节点之前**，`state.Messages` 变成 `[system 前缀] + [一条压缩后的 user 消息]`，其中包含交接文档及（默认）所有用户消息原文；`session.Plugin` 通过 `session.ReplaceHistory` 写 `messages_replaced` 事件，下一次顶层 run 也从它开始
   - 压缩后的 user 消息把完整用户消息转录保存在 `Extra`（`eino_ioc_user_messages`），之后再次压缩仍能保留所有用户消息，而不会嵌套上一次的组合提示词
 
-`compact.Auditor`（或 `compact.AuditorFunc`）在交接文档应用后收到 `compact.Report{SessionID, Trigger, Handoff, UserTranscript, WindowTokens, UsedTokens, UsedPercent, ReplacedMessages, Timestamp}`；把 auditor 组件注册进 `compact.Component.Auditors` 即可写日志/trace。默认用户无感知：`compact_context` 的调用/结果事件标为 `kernel.Event.Internal`（raw stream 和 `kernel.Observer` 仍可见，`stream`/`callback` 默认跳过）。如果不挂 `session.Plugin`，当前 ReAct loop 仍会替换 state，但 `messages_replaced` 不会跨顶层 run 持久化。
+`compact.Auditor`（或 `compact.AuditorFunc`）在交接文档应用后收到 `compact.Report{SessionID, Trigger, Handoff, UserTranscript, WindowTokens, UsedTokens, UsedPercent, ReplacedMessages, Timestamp}`；把 auditor 组件注册进 `compact.Component.Auditors` 即可写日志/trace。默认用户无感知：`compact_context` 的调用/结果事件标为 `kernel.Event.Internal`（raw stream 和 `kernel.Observer` 仍可见，`stream`/`callback` 默认跳过）。`session.Plugin` 永远不会持久化 `Event.Internal` 消息。如果不挂 `session.Plugin`，当前 ReAct loop 仍会替换 state，但 `messages_replaced` 不会跨顶层 run 持久化。
 
 ## Session 加载（`session`）
 

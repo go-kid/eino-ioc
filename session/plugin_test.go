@@ -261,7 +261,15 @@ func TestReplaceHistoryFromInLoopMiddleware(t *testing.T) {
 		if err := emit(kernel.Event{Type: kernel.EventMessage, AgentName: "agent", Role: schema.AgenticRoleTypeAssistant, Message: assistantMessage("pre-compaction")}); err != nil {
 			return err
 		}
+		if err := emit(kernel.Event{Type: kernel.EventMessage, AgentName: "agent", Role: schema.AgenticRoleTypeAssistant, Message: assistantMessage("internal-before"), Internal: true}); err != nil {
+			return err
+		}
 		if err := session.ReplaceHistory(ctx, replacement); err != nil {
+			return err
+		}
+		// Internal events arriving after the replacement must be ignored as well;
+		// Eino may emit tool results after the next model call has already started.
+		if err := emit(kernel.Event{Type: kernel.EventMessage, AgentName: "agent", Role: schema.AgenticRoleTypeAssistant, Message: assistantMessage("internal-after"), Internal: true}); err != nil {
 			return err
 		}
 		if err := emit(kernel.Event{Type: kernel.EventMessage, AgentName: "agent", Role: schema.AgenticRoleTypeAssistant, Message: assistantMessage("post-compaction")}); err != nil {

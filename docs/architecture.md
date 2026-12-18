@@ -223,8 +223,10 @@ nesting previous compacted prompts. With `IncludeUserMessages=false` the model-v
 message contains only the handoff, while the audit report still carries the transcript.
 
 `session.Plugin` drains pending replacement requests at each emitted event, appends a
-`messages_replaced` session event, and resets its output collector so pre-compaction
-outputs (including compact_context call/result messages) are not persisted. The final
+`messages_replaced` session event, resets its output collector so pre-compaction
+outputs are not persisted, and ignores all `Event.Internal` messages. The latter is
+essential because Eino may emit a compact tool result after the next model call has
+already started, so ordering alone is not a reliable filter. The final
 answer generated after compaction is persisted after the replacement. Without a
 session plugin, state is still replaced for the remainder of the current ReAct loop,
 but there is no cross-run persistence.

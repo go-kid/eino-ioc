@@ -175,8 +175,15 @@ func (r *sessionRuntime) Run(ctx context.Context, req *kernel.Request, emit kern
 		applyReplacements()
 		switch ev.Type {
 		case kernel.EventMessage:
-			if err := collector.add(ev); err != nil {
-				return err
+			// Internal framework traffic (for example compact_context call/result
+			// messages) must never be persisted as visible session history. The
+			// event ordering relative to a mid-run replacement is not guaranteed
+			// across platforms/runtimes, so filter by Event.Internal here rather
+			// than relying only on collector.reset().
+			if !ev.Internal {
+				if err := collector.add(ev); err != nil {
+					return err
+				}
 			}
 		case kernel.EventDone:
 			if err := collector.flush(); err != nil {
