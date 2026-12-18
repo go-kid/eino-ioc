@@ -105,16 +105,21 @@ func (s *Server) AfterPropertiesSet(ctx context.Context) error {
 }
 ```
 
-## What is implemented (v0.2-alpha scaffold)
+## What is implemented (v0.2 scaffold)
 
 | Package | Contents |
 |---|---|
 | `kernel` | `Request`, `Event`, `Runtime`, `Channel`, `RuntimePlugin`, `Chain`, `SessionStore`, `Compactor`, `Observer` |
 | `adkruntime` | `New(ctx, &Config{Agent, EnableStreaming})`, `FromRunner`, `Run` mapping ADK `AgentEvent` → `kernel.Event`; tests with a real `adk.ChatModelAgent` + stub model |
+| `effect` | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` in an ioc component and ioc calls `CloseWithContext` automatically at app close. Add-after-close runs immediately. |
+| `events` | Typed dispatchers: `Event[T]` (sequential/parallel emit), `Waterfall[T]` (middleware chain, `Prepend`, short-circuit), `Bail[T,R]` (first stop wins), `Serial[T,R]` (last result). All registrations return disposers. A dispatcher instance is itself an ioc component injectable by its concrete type. |
+| `assembly` | DSH-style bundle/profile/patch layering: `Bundle` → `Profile` → `Resolve`; ops `insert/update/replace/remove/enable/disable`; YAML `ParseBundle`/`ParsePatch`; deep config merge; `Build(ctx, lines, factories)` calls a factory per enabled line and returns `[]any` for `app.SetComponents`. Duplicate ids and bad anchors are errors. Disabled lines stay in the tree (visible, explicit) but are not built. |
 | root `einoioc` | `ChatModelComponent`, `QualifiedModel`, `ModelPostProcessor`, `CountingModel`, `TokenBudget` / `BudgetModel` |
 
 Tests: `go test ./... -count=1` covers kernel plugin ordering, ADK message
-mapping, ADK streaming chunks, usage forwarding, and empty-request rejection.
+mapping, ADK streaming chunks, usage forwarding, empty-request rejection,
+effect LIFO/disposer/ioc-close, event modes + disposers, bundle/patch layering
+and factory build.
 
 ## Non-goals for now
 
@@ -124,7 +129,7 @@ mapping, ADK streaming chunks, usage forwarding, and empty-request rejection.
   these can be separate packages/plugins.
 - No default session/compaction/observer implementations yet.
 
-## v0.2 roadmap
+## v0.2 roadmap (remaining)
 
 1. `channel/http`: protocol adapters for OpenAI `/chat/completions`,
    `/responses`, Anthropic `/messages` and a custom endpoint; SSE pass-through
@@ -136,6 +141,9 @@ mapping, ADK streaming chunks, usage forwarding, and empty-request rejection.
 4. Channel adapters for WeChat Work / DingTalk.
 5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
+
+Done in this pass: `effect` (reversible scope), `events` (typed emit /
+waterfall / bail / serial), `assembly` (bundle/profile/patch + factory build).
 
 ## Rules of thumb
 

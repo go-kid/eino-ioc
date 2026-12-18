@@ -6,6 +6,8 @@
 
 > **v0.2 direction**: eino-ioc is the pluginized assembly shell around Eino agents — **channel + runtime** plus replaceable plugin seams (sessions, compaction, observer, model middleware). See [docs/architecture.md](docs/architecture.md) for contracts and the roadmap.
 
+New in this scaffold: `kernel` (Request/Event/Runtime/Channel seams), `adkruntime` (Eino ADK adapter), `effect` (reversible scope), `events` (typed emit/waterfall/bail/serial), `assembly` (bundle/profile/patch + factory build).
+
 `eino-ioc` does not replace either framework. It is a small set of glue for the places where their abstractions meet:
 
 | Helper | What it does |

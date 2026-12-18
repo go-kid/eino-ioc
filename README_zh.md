@@ -17,6 +17,8 @@
 
 > **v0.2 方向**：eino-ioc 是 Eino agent 外围的插件化装配壳 —— **channel + runtime**，加上可替换的插件缝（session、压缩、observer、模型中间层）。契约与路线图见 [docs/architecture.md](docs/architecture.md)。
 
+本版新增：`kernel`（Request/Event/Runtime/Channel 契约）、`adkruntime`（Eino ADK 适配器）、`effect`（可逆 scope）、`events`（typed emit/waterfall/bail/serial）、`assembly`（bundle/profile/patch + 工厂装配）。
+
 ## 安装
 
 ```bash
