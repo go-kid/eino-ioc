@@ -11,6 +11,12 @@
 //     model.AgenticModel after initialization (token budgets, tracing, retry).
 //   - TokenBudget and BudgetModel: a small total-token budget guard.
 //
+// The runtime output can be consumed at three levels: the raw kernel.Event
+// stream from kernel.Runtime.Run, classified events with an aggregate result in
+// package stream (stream.Normalize / stream.Run / stream.Result), or the
+// function-handler facade in package callback. observer.Plugin wires
+// kernel.Observer hooks into a RuntimePlugin chain.
+//
 // The runtime contracts live in package kernel. Messages are
 // *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
 // path is intentionally unsupported. Agent loops are build-time plugins

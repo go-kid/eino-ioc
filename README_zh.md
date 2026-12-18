@@ -19,6 +19,9 @@
 | `loop/adkchat.Loop` | 内置 `kernel.Loop` 插件：用注入的 AgenticModel、工具和 `eino.loop` 配置构建 ADK `TypedChatModelAgent`（无工具是 chat，有工具是 ReAct） |
 | `adkruntime` | 底层适配器：typed ADK `Runner`（`*schema.AgenticMessage`）→ `kernel.Runtime` |
 | `kernel` | 契约：`Request`、`Event`、`Runtime`、`Loop`、`Channel`、`RuntimePlugin`、`SessionStore`、`Compactor`、`Observer` |
+| `stream` | 类型化消费层：`Normalize(kernel.Event)` → `stream.Event`（`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`）；`Run` 累积 `stream.Result` |
+| `callback` | 回调薄封装：`callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
+| `observer` | `observer.Plugin` —— `kernel.RuntimePlugin`，每次 Run 调用 `kernel.Observer` 的 `OnRunStart` / `OnEvent` / `OnRunEnd` |
 
 需要 Go 1.22+（agenticopenai 要求 Go 1.22）；实测于 `eino v0.9.24`、`eino-ext/components/model/agenticopenai v0.2.5`、`go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`。
 
@@ -27,6 +30,39 @@
 ```bash
 go get github.com/go-kid/eino-ioc
 ```
+
+## 三层消费模型
+
+不管用哪一层，运行时输出的原始事件流都是同一份；按任务选层：
+
+1. **原始事件流（核心）**：`kernel.Runtime.Run(ctx, req, emit)` 直接发出 `kernel.Event`。`EventMessage` 携带完整的 `*schema.AgenticMessage`（`ContentBlocks` 全保留），`EventDone` 带 usage。控制力最强，不做任何便利封装。
+2. **类型化事件 + 聚合结果（`stream`）**：`stream.Run(ctx, rt, req, onEvent)` 把 `ContentBlocks` 归纳为小的 typed 事件，并累积 `stream.Result`。
+   - `KindText` → `Event.Text`；`KindReasoning` → `Event.Reasoning`
+   - `KindToolCall` → `Event.ToolCall`（`CallID`、`Name`、`Arguments`）
+   - `KindToolResult` → `Event.ToolResult`（`CallID`、`Name`、`Text`、`Raw`）
+   - `KindDone` → `Event.Usage`
+   - 已有原始事件时可用 `stream.Normalize(kernel.Event) []stream.Event`；`Event.Raw` 始终保留原 kernel 事件
+   - `stream.Result` 包含 `Text`、`Reasoning`、`ToolCalls`、`ToolResults`、`Messages`、`Usage`
+3. **回调外观（`callback`）**：`callback.Run(ctx, rt, req, callback.Handlers{...})` 把 typed 事件分发给可选的函数字段：`OnStart`、`OnStreamingText`、`OnReasoning`、`OnToolCall`、`OnToolResult`、`OnDone`。nil 字段跳过；回调返回错误会中止本次 Run。它返回同一个 `stream.Result`，可以边写文本边在最后检查聚合结果。
+
+```go
+var reply strings.Builder
+res, err := callback.Run(ctx, rt, req, callback.Handlers{
+	OnStreamingText: func(_ context.Context, delta string) error {
+		_, err := reply.WriteString(delta)
+		return err
+	},
+	OnReasoning: func(_ context.Context, delta string) error {
+		return nil // 可选：把 reasoning 也发给客户端
+	},
+	OnToolCall: func(_ context.Context, call stream.ToolCall) error {
+		fmt.Println("tool call:", call.Name, call.Arguments)
+		return nil
+	},
+})
+```
+
+`observer.Plugin` 是固定点位 observer 接线：放进 runtime 插件链（`Plugins []kernel.RuntimePlugin`），它会在 `OnRunStart`、`OnEvent`、`OnRunEnd` 调用每个被注入的 `kernel.Observer`。Observer 只是日志/trace/metrics 的只读 tap，不改写请求，也不写传输响应。
 
 ## 快速开始：配置 → AgenticModel
 

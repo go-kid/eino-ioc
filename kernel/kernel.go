@@ -99,7 +99,8 @@ type Compactor interface {
 	Compact(ctx context.Context, messages []*schema.AgenticMessage) ([]*schema.AgenticMessage, error)
 }
 
-// Observer is the replaceable logging/tracing/metrics plugin seam.
+// Observer is the replaceable logging/tracing/metrics plugin seam. The observer
+// package's Plugin invokes these hooks around each Runtime.Run.
 type Observer interface {
 	OnRunStart(ctx context.Context, req *Request)
 	OnEvent(ctx context.Context, ev Event)

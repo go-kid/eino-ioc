@@ -19,6 +19,9 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `loop/adkchat.Loop` | The built-in `kernel.Loop` plugin: builds an ADK `TypedChatModelAgent` from the injected AgenticModel, tools and `eino.loop` config (chat, or ReAct with tools) |
 | `adkruntime` | Low-level adapter: typed ADK `Runner` (`*schema.AgenticMessage`) → `kernel.Runtime` |
 | `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionStore`, `Compactor`, `Observer` |
+| `stream` | Typed consumer layer: `Normalize(kernel.Event)` → `stream.Event` (`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`); `Run` accumulates a `stream.Result` |
+| `callback` | Thin callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
+| `observer` | `observer.Plugin` — a `kernel.RuntimePlugin` that invokes `kernel.Observer` (`OnRunStart` / `OnEvent` / `OnRunEnd`) around each Run |
 
 Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
@@ -27,6 +30,39 @@ Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against
 ```bash
 go get github.com/go-kid/eino-ioc
 ```
+
+## Three consumption layers
+
+The runtime output is the same raw event stream in every case; pick the layer that matches the job:
+
+1. **Raw event stream (core).** `kernel.Runtime.Run(ctx, req, emit)` emits `kernel.Event` values straight from the runtime. `EventMessage` carries `*schema.AgenticMessage` (all `ContentBlocks` intact); `EventDone` carries usage. Maximum control, zero convenience.
+2. **Typed stream + result (`stream`).** `stream.Run(ctx, rt, req, onEvent)` classifies `ContentBlocks` into small typed events and accumulates a `stream.Result`.
+   - `KindText` → `Event.Text`; `KindReasoning` → `Event.Reasoning`
+   - `KindToolCall` → `Event.ToolCall` (`CallID`, `Name`, `Arguments`)
+   - `KindToolResult` → `Event.ToolResult` (`CallID`, `Name`, `Text`, `Raw`)
+   - `KindDone` → `Event.Usage`
+   - `stream.Normalize(kernel.Event) []stream.Event` is available if you already have raw events; `Event.Raw` always keeps the original kernel event.
+   - `stream.Result` contains `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`.
+3. **Callback facade (`callback`).** `callback.Run(ctx, rt, req, callback.Handlers{...})` dispatches those typed events to optional function fields: `OnStart`, `OnStreamingText`, `OnReasoning`, `OnToolCall`, `OnToolResult`, `OnDone`. Nil handlers are skipped; returning an error from a handler stops the run. It returns the same `stream.Result`, so you can write text as it arrives and still inspect the final aggregate.
+
+```go
+var reply strings.Builder
+res, err := callback.Run(ctx, rt, req, callback.Handlers{
+	OnStreamingText: func(_ context.Context, delta string) error {
+		_, err := reply.WriteString(delta)
+		return err
+	},
+	OnReasoning: func(_ context.Context, delta string) error {
+		return nil // optionally stream reasoning to the client
+	},
+	OnToolCall: func(_ context.Context, call stream.ToolCall) error {
+		fmt.Println("tool call:", call.Name, call.Arguments)
+		return nil
+	},
+})
+```
+
+`observer.Plugin` is the fixed-point observer wiring: put it in the runtime plugin chain (`Plugins []kernel.RuntimePlugin`) and it invokes every injected `kernel.Observer` at `OnRunStart`, `OnEvent` and `OnRunEnd`. Observers are read-only taps for logs/tracing/metrics; they do not rewrite requests and do not write transport responses.
 
 ## Quick start: config -> agentic model
 

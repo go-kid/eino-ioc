@@ -87,7 +87,7 @@ runtime or a channel.
 | Ingress protocols | `kernel.Channel` | outside the runtime | interface only |
 | Session state | `kernel.SessionStore` | runtime plugin | interface only |
 | Context compaction | `kernel.Compactor` | before `Runtime.Run` / runtime plugin | interface only |
-| Logs / traces / metrics | `kernel.Observer` | runtime plugin or ADK middleware | interface only |
+| Logs / traces / metrics | `kernel.Observer` | runtime plugin (`observer.Plugin`) | ✅ hook wiring; no built-in sink yet |
 | Agent loop | `kernel.Loop` | build time: constructs the Runtime | ✅ `loop/adkchat` (ChatModelAgent: chat / ReAct) |
 | Model call policy | `einoioc.ModelMiddleware` (`ModelPostProcessor`) | ioc post-processor around `model.AgenticModel` | ✅ `CountingModel`, `TokenBudget` |
 | Tools / ADK middleware | Eino `tool.BaseTool` / typed ADK middleware | `[]tool.BaseTool` (with optional wire tag) and typed ADK config | slice-injection pattern (agent example) |
@@ -105,8 +105,7 @@ own package — do not grow `kernel`.
 type Server struct {
 	Channels []kernel.Channel       `wire:""`
 	Loop     kernel.Loop            `wire:""`   // *adkchat.Loop (chat / ReAct)
-	Plugins  []kernel.RuntimePlugin `wire:""`   // sessions, compaction, tracing...
-	Observers []kernel.Observer     `wire:""`
+	Plugins  []kernel.RuntimePlugin `wire:""`   // observer.Plugin, sessions, compaction...
 	Runtime  kernel.Runtime
 }
 
@@ -116,14 +115,36 @@ func (s *Server) AfterPropertiesSet(ctx context.Context) error {
 		return err
 	}
 	s.Runtime = kernel.Chain(rt, s.Plugins...)
-	// optionally wrap Runtime with an observer plugin reading s.Observers
-	...
 	for _, ch := range s.Channels {
 		go ch.Serve(ctx, s.Runtime) // lifecycle owner TBD (Runner/Closer)
 	}
 	return nil
 }
 ```
+
+## Consumption layers
+
+`kernel.Event` is the core stream. Two opt-in layers sit on top of it:
+
+| Layer | Package | Use it when |
+|---|---|---|
+| Raw event stream | `kernel.Event` | you need full fidelity or custom logic |
+| Typed stream + result | `stream` | you want text / reasoning / tool call / tool result / done events and an accumulated result |
+| Callback facade | `callback` | you want a quick prototype: fill in optional handlers such as `OnStreamingText` |
+
+- `stream.Normalize(kernel.Event)` converts one raw event into typed `stream.Event` values;
+  `stream.Run(ctx, rt, req, onEvent)` runs the runtime, invokes `onEvent`, and returns a
+  `stream.Result` (`Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`).
+- `callback.Run(ctx, rt, req, callback.Handlers{...})` dispatches the typed events to
+  optional `OnStart`, `OnStreamingText`, `OnReasoning`, `OnToolCall`, `OnToolResult` and
+  `OnDone` functions and returns the same `stream.Result`. Nil handlers are skipped; an
+  error returned by a handler stops the run.
+- `stream.Event.Raw` always carries the original `kernel.Event`; the raw layer remains the
+  source of truth.
+
+`observer.Plugin` is the fixed-point observer wiring: add it to the runtime plugin chain and
+it calls every injected `kernel.Observer` at `OnRunStart`, `OnEvent` and `OnRunEnd`. Observers
+are read-only taps for logs/traces/metrics; they do not rewrite requests or write responses.
 
 ## What is implemented (v0.2 scaffold)
 
@@ -134,6 +155,9 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | `kernel` | `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionStore`, `Compactor`, `Observer` |
 | `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming})`, `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
 | `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Config *Config}` with config prefix `eino.loop`; `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
+| `stream` | typed layer: `Normalize(kernel.Event) []stream.Event`; `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
+| `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
+| `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
 | `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` and ioc closes it with the app. |
 | `ioc/ext/events` (promoted to ioc) | Typed dispatchers: `Event[T]`, `Waterfall[T]`, `Bail[T,R]`, `Serial[T,R]`; registrations return disposers. |
 | `ioc/ext/assembly` (promoted to ioc) | `Bundle` → `Profile` → `Patch` layering; YAML `ParseBundle`/`ParsePatch`; `Build(ctx, lines, factories)` → `[]any` for `app.SetComponents`. |
@@ -141,8 +165,9 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 
 Tests: `go test ./... -count=1` covers kernel plugin ordering, typed ADK agentic
 message mapping, agentic streaming chunks, usage forwarding, empty-request
-rejection and adkchat loop plugin injection/Build; effect/events/assembly cases
-live in the ioc repo.
+rejection, adkchat loop plugin injection/Build, stream normalization/aggregation,
+callback dispatch/error stop, and observer plugin hooks; effect/events/assembly
+cases live in the ioc repo.
 
 ## Non-goals for now
 
@@ -150,7 +175,7 @@ live in the ioc repo.
   checkpointing: that is Eino/eino-ext.
 - No concrete HTTP/WeChat/DingTalk channel yet. The channel contract is ready so
   these can be separate packages/plugins.
-- No default session/compaction/observer implementations yet.
+- No default session/compaction or observer sink implementations yet; `observer.Plugin` only wires existing `kernel.Observer` components.
 - No classic `*schema.Message` / `model.BaseChatModel` compatibility; the model path is agentic-only.
 
 ## v0.2 roadmap (remaining)
@@ -161,12 +186,12 @@ live in the ioc repo.
 2. `plugin/session` in-memory `SessionStore` + append/save semantics;
    `plugin/compact` token-threshold compactor (with `einoioc.TokenBudget` for
    guardrails).
-3. Observer plugin: `slog` + OpenTelemetry-compatible spans.
+3. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
 4. Channel adapters for WeChat Work / DingTalk.
 5. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`.
+Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, and `observer.Plugin` hook wiring.
 
 Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
@@ -183,3 +208,7 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
   `kernel.RuntimePlugin`.
 - Loop plugins build a runtime; channels and runtime plugins never construct
   models or loops directly.
+- The raw `kernel.Event` stream stays the source of truth; `stream` and `callback`
+  are opt-in convenience layers, not replacements.
+- Observers are read-only taps; renderers/transport writers belong in a channel or
+  a callback handler.
