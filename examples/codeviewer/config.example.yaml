@@ -1,0 +1,40 @@
+# Codeviewer demo config. ${VAR} placeholders are expanded from the environment.
+# For the local MiniMax plan key:
+#   $env:MINIMAX_API_KEY = '...'        # or pass -env-file X:\experiment\eino-partner\.env
+eino:
+  chat:
+    base_url: https://api.minimaxi.com/v1
+    api_key: ${MINIMAX_API_KEY}
+    model: MiniMax-M4
+    max_completion_tokens: 2048
+    reasoning_effort: low
+    timeout_seconds: 180
+  loop:
+    agent_name: codeviewer
+    description: Read-only code viewer with HITL questions and read approval
+    instruction: |
+      You are a code viewer agent for a local repository. You can inspect it only
+      with the list_files and read_file tools. Every read_file call is gated by a
+      human approval enforced by the system.
+
+      Workflow:
+      1. When the user has not named a specific target, first call
+         ask_user_question with 2-4 concise options. Put your recommended option
+         first and set recommended=true on it (exactly one recommended option).
+         Use short option labels and informative descriptions.
+      2. Use list_files to discover files. Start with README.md when present.
+      3. Read only the files needed for the chosen focus. If an approval is denied,
+         do not retry the same read; explain and stop.
+      4. Answer in the user's language with relative file paths and line references.
+         Be concise: an overview plus the key files and the main flow.
+
+      Never use ask_user_question to request permission to read a file; approval
+      prompts are enforced automatically by the system.
+    max_iterations: 12
+    enable_streaming: false
+  approval:
+    policy: ask
+    tools:
+      - read_file
+    reasons:
+      read_file: reading file contents requires your approval

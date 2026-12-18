@@ -20,6 +20,7 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `skill` | Official Eino skill middleware integration: `skill.DirBackend` scans `<dir>/*/SKILL.md`, `skill.RemoteBackend` talks HTTP to a central prompt repository; `skill.Component` is an injectable typed middleware (backend or `eino.skill.dirs`), wired through `adkchat.Loop.Handlers` |
 | `adkruntime` | Low-level adapter: typed ADK `Runner` (`*schema.AgenticMessage`) → `kernel.Runtime` |
 | `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionEventStore`, `Compactor`, `Observer` |
+| `channel/cli` | Reusable terminal channel: interactive REPL and one-shot `RunOnce`; renders assistant/tool events; implements `hitl.Responder` with numbered questions + `(recommended)` marker and one-shot approval `y/N` prompts |
 | `stream` | Typed consumer layer: `Normalize(kernel.Event)` → `stream.Event` (`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`); `Run` accumulates a `stream.Result` |
 | `callback` | Thin callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` — a `kernel.RuntimePlugin` that invokes `kernel.Observer` (`OnRunStart` / `OnEvent` / `OnRunEnd`) around each Run |
@@ -381,6 +382,12 @@ store, _ := session.NewJSONLStore("./sessions")
 // Register store, &session.Plugin{} and &observer.Plugin{} as ioc components.
 // A host with Plugins []kernel.RuntimePlugin `wire:""` receives both plugins.
 ```
+
+## Example: codeviewer HITL CLI
+
+[`examples/codeviewer`](examples/codeviewer/README.md) is a runnable end-to-end demo: a read-only code viewer over a small Go sample, driven by a terminal CLI channel and a real MiniMax model. It demonstrates `ask_user_question` with an explicit `recommended` option, forced approval on every `read_file`, session JSONL persistence across turns, and the CLI as `hitl.Responder`.
+
+The live terminal transcripts are in [`examples/codeviewer/transcripts/live-demo.txt`](examples/codeviewer/transcripts/live-demo.txt) and [`live-demo-followup.txt`](examples/codeviewer/transcripts/live-demo-followup.txt) (paths sanitized). See the demo README for run commands; no API key is stored in the repository.
 
 ## Limits and notes
 

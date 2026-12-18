@@ -272,7 +272,12 @@ No Eino checkpoint/interrupt resume is involved yet.
   fail closed. Non-grants return a normal JSON tool result carrying an
   `APPROVAL_REJECTED` / `APPROVAL_CANCELLED` / `APPROVAL_UNAVAILABLE` code, so
   the model can explain and continue. Grants are one-shot.
-- **Answerer chain** — implement `hitl.QuestionAnswerer` and/or
+- **Answerer chain** — `channel/cli.Channel` is the first concrete responder: it
+  renders questions/options and approval requests to the terminal, reads numbered
+  answers/`y/N`, and implements both answerer interfaces. The runnable end-to-end
+  demo [`examples/codeviewer`](../examples/codeviewer/README.md) wires MiniMax,
+  tools, askuser, approval, session and this channel together (with captured live
+  transcripts). Implement `hitl.QuestionAnswerer` and/or
   `hitl.ApprovalAnswerer` (`hitl.Responder` combines both). They can be ioc
   components collected into the service's `Answerers` slice, or attached to a
   run through `hitl.WithResponder` / `WithQuestionAnswerer` /
@@ -315,6 +320,8 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | `approval` | `approval.Component` typed middleware: policy `ask`/`never`, exact tool names + reasons; wraps Invokable/Streamable/Enhanced tool calls; only `allowed-once` runs the tool; one-shot grants; model-visible JSON refusal with `APPROVAL_*` codes; no tool-list change |
 | `stream` | typed layer: `Normalize(kernel.Event) []stream.Event` (skips `Event.Internal`); `stream.Run` returns `*stream.Result` with `Text`, `Reasoning`, `ToolCalls`, `ToolResults`, `Messages`, `Usage`; kinds: text / reasoning / tool_call / tool_result / done |
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
+| `channel/cli` | reusable terminal channel: `Run` REPL / `RunOnce`, event rendering (`[assistant]`, `[tool]`, `[tool result]`, optional reasoning/usage), implements `hitl.Responder` (numbered questions with `(recommended)`, approval `y/N` one-shot); tested against question/approval flows |
+| `examples/codeviewer` | runnable HITL CLI demo: MiniMax agentic model + `list_files`/`read_file` workspace tools + askuser/recommended + per-read approval + session JSONL + CLI channel; sample repo and live transcripts live under `examples/codeviewer` |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
 | `session` | `SessionEventStore` contract implementation: `JSONLStore` (append-only JSONL file plugin), `InMemoryStore`, `SelectEvents`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`; `ReplaceHistory(ctx, messages)` lets in-loop middleware (compact) persist a `messages_replaced` event and discards pre-replacement outputs) |
 | `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` and ioc closes it with the app. |
@@ -332,15 +339,16 @@ prompt/tool injection via adkchat, prompt Static/Dynamic tail placement, context
 snapshots, compact 70/90 thresholds, total handoff/user-transcript state
 replacement, session persistence, auditor reports and Internal event filtering;
 HITL recommendation/validation, answerer precedence, fail-closed approval
-outcomes, side-effect prevention, all four tool-wrapper forms, audit pairs;
-effect/events/assembly cases live in the ioc repo.
+outcomes, side-effect prevention, all four tool-wrapper forms, audit pairs, CLI
+channel question/approval flows and REPL exit; effect/events/assembly cases live
+in the ioc repo.
 
 ## Non-goals for now
 
 - No reimplementation of agent loops, tool-calling loops, model adapters,
   checkpointing: that is Eino/eino-ext.
-- No concrete HTTP/WeChat/DingTalk channel yet. The channel contract is ready so
-  these can be separate packages/plugins.
+- No concrete HTTP/SSE/WeChat/DingTalk channel yet; the terminal channel lives in
+  `channel/cli`, and the channel contract is ready for those separate packages/plugins.
 - No provider-exact tokenizer or observer sink yet; session has built-in in-memory and single-process file stores only (no database / multi-process backend). Compaction is implemented inside the ReAct loop (`compact`), not as an out-of-band summarization service. HITL is blocking and in-process: no durable pending interaction or Eino interrupt/resume path yet.
 - No classic `*schema.Message` / `model.BaseChatModel` compatibility; the model path is agentic-only.
 
@@ -351,7 +359,7 @@ effect/events/assembly cases live in the ioc repo.
    from `kernel.Event`.
 2. Additional durable session backends; session loading, the event-store subset
    and in-loop threshold compaction already live in `session` / `compact`.
-3. HITL transport: channel responder / SSE interaction frames, then durable pending questions and Eino interrupt/resume if needed.
+3. HITL transport: HTTP/SSE interaction frames + answer endpoints (CLI responder already lives in `channel/cli`), then durable pending questions and Eino interrupt/resume if needed.
 4. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
 5. Channel adapters for WeChat Work / DingTalk.
 6. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /

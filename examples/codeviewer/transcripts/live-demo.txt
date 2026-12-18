@@ -1,0 +1,86 @@
+codeviewer ready | root=<repo>\examples\codeviewer\sample | session=demo-live-2 | session_dir=<temp>\eino-ioc-codeviewer-demo-sessions
+codeviewer> 先问我希望重点看什么（必须用 ask_user_question 并带推荐选项），然后按我的选择读取必要文件，用中文总结这个示例项目的结构和主流程。
+[tool] ask_user_question {"questions": [{"id": "focus", "header": "阅读重点", "question": "你希望我重点看这个示例项目的哪一部分？", "options": [{"label": "整体结构与主流程", "description": "从 README 和入口文件入手，梳理目录结构、启动方式与核心调用链路，适合快速上手。", "recommended": true}, {"label": "配置与运行方式", "description": "重点查看依赖、配置文件、构建/启动脚本，说明如何安装、配置和运行项目。"}, {"label": "核心业务逻辑", "description": "聚焦主要模块的实现细节与数据流，深入分析关键函数和模块协作。"}, {"label": "测试与示例用法", "description": "重点看测试用例和示例代码，了解预期行为、使用方式与覆盖范围。"}], "multi_select": false}]}
+
+[question 1/1] 你希望我重点看这个示例项目的哪一部分？
+  header: 阅读重点
+  1. 整体结构与主流程 (recommended) — 从 README 和入口文件入手，梳理目录结构、启动方式与核心调用链路，适合快速上手。
+  2. 配置与运行方式 — 重点查看依赖、配置文件、构建/启动脚本，说明如何安装、配置和运行项目。
+  3. 核心业务逻辑 — 聚焦主要模块的实现细节与数据流，深入分析关键函数和模块协作。
+  4. 测试与示例用法 — 重点看测试用例和示例代码，了解预期行为、使用方式与覆盖范围。
+number = choose, o = custom, Enter = skip
+>   → 整体结构与主流程
+[tool result] ask_user_question (52 chars)
+[tool] list_files {"path": ""}
+[tool result] list_files (125 chars)
+[tool] read_file {"path": "README.md"}
+[tool] read_file {"path": "main.go"}
+
+[approval] tool "read_file" requires human approval
+  reason: reading file contents requires your approval
+  args: {"path": "README.md"}
+Allow once? [y/N] >   → allowed-once
+
+[approval] tool "read_file" requires human approval
+  reason: reading file contents requires your approval
+  args: {"path": "main.go"}
+Allow once? [y/N] >   → allowed-once
+[tool result] read_file (661 chars)
+[tool result] read_file (1054 chars)
+[tool] read_file {"path": "task.go"}
+[tool] read_file {"path": "store.go"}
+
+[approval] tool "read_file" requires human approval
+  reason: reading file contents requires your approval
+  args: {"path": "task.go"}
+Allow once? [y/N] >   → allowed-once
+
+[approval] tool "read_file" requires human approval
+  reason: reading file contents requires your approval
+  args: {"path": "store.go"}
+Allow once? [y/N] >   → allowed-once
+[tool result] read_file (2088 chars)
+[tool result] read_file (1133 chars)
+[assistant] # Mini Taskboard 示例项目总结
+
+这是一个极简的 Go 任务看板示例，只有一个 `main` 包，共 4 个文件，无第三方依赖。
+
+## 目录结构
+
+| 文件 | 作用 |
+|---|---|
+| `README.md` | 说明布局、主流程与已知限制 |
+| `task.go` | 任务数据模型与校验 |
+| `store.go` | 内存存储、并发保护与示例数据 |
+| `main.go` | 程序入口，串联整体流程 |
+
+## 核心类型与逻辑
+
+**`task.go`**
+- `TaskStatus`（`task.go:10`）：状态只有 `pending` 和 `done`（`task.go:12-15`）。
+- `Task`（`task.go:18-22`）：字段为 `ID`、`Title`、`Status`。
+- `Task.Validate()`（`task.go:25-40`）：去除 ID/标题首尾空白；ID 或标题为空则报错；状态为空时默认 `pending`；非法状态报错。
+
+**`store.go`**
+- `Store`（`store.go:10-13`）：`map[string]*Task` + `sync.Mutex`，是并发安全的内存存储。
+- `Add`（`store.go:21-33`）：先校验，再加锁；ID 重复报错；存入的是任务副本，避免外部修改。
+- `Complete`（`store.go:36-45`）：把指定 ID 标记为 `done`，未知 ID 返回错误。
+- `Pending`（`store.go:48-59`）：加锁遍历，返回所有 `pending` 任务的**值拷贝**切片，并按 ID 升序排序。
+- `SeedDemo`（`store.go:62-72`）：通过 `Add` 写入 3 条硬编码示例任务 `T-001`～`T-003`。
+
+## 主流程（`main.go:15-25`）
+
+1. `NewStore()` 创建空存储（`main.go:16`）。
+2. `SeedDemo(store)` 写入示例任务；出错直接 `log.Fatal` 退出（`main.go:17-19`）。
+3. `printPending` 打印完成前的待办列表（`main.go:20`，实现见 `main.go:8-13`）。
+4. `store.Complete("T-002")` 把 `T-002` 标记为完成，失败则终止（`main.go:21-23`）。
+5. 再次打印待办列表，此时只剩 `T-001` 和 `T-003`（`main.go:24`）。
+
+## 特点与限制
+
+- 数据仅存于进程内存，无持久化（`README.md:21`）。
+- 没有 HTTP 或 CLI 参数，示例数据写死在 `store.go` 的 `SeedDemo` 中（`README.md:22`）。
+- 有互斥锁保证并发安全，但没有测试（`README.md:23`）。
+
+整体是一个典型的「模型层（`task.go`）+ 存储层（`store.go`）+ 入口编排（`main.go`）」三层小结构，主流程就是「建库 → 灌数据 → 查待办 → 改状态 → 再查」。
+[usage] prompt=3684 completion=672 total=4356

@@ -43,6 +43,11 @@
 // components or per-run context responders; hitl.Auditor records asked/decided
 // pairs. adkruntime attaches kernel.RunInfo for session/run correlation.
 //
+// channel/cli is a reusable terminal channel: it reads user turns, renders
+// assistant/tool events, implements hitl.Responder (numbered questions with a
+// recommended marker and one-shot approval prompts) and supports REPL or
+// one-shot execution. examples/codeviewer wires the full HITL viewer demo.
+//
 // The runtime contracts live in package kernel. Messages are
 // *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
 // path is intentionally unsupported. Agent loops are build-time plugins

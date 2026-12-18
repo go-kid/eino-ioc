@@ -1,0 +1,4 @@
+codeviewer ready | root=<repo>\examples\codeviewer\sample | session=demo-live-2 | session_dir=<temp>\eino-ioc-codeviewer-demo-sessions
+codeviewer> 不要调用任何工具，只用一句话复述上一次总结的项目主流程。
+[assistant] 主流程是：创建内存存储 → 通过 SeedDemo 写入三条示例任务 → 打印待办列表 → 将 T-002 标记为完成 → 再次打印剩余待办。
+[usage] prompt=4381 completion=40 total=4421

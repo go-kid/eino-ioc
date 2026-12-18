@@ -20,6 +20,7 @@
 | `skill` | 官方 Eino skill middleware 集成：`skill.DirBackend` 扫描 `<dir>/*/SKILL.md`，`skill.RemoteBackend` 通过 HTTP 调中央提示词仓库；`skill.Component` 是可注入的 typed middleware（backend 或 `eino.skill.dirs`），通过 `adkchat.Loop.Handlers` 接入 |
 | `adkruntime` | 底层适配器：typed ADK `Runner`（`*schema.AgenticMessage`）→ `kernel.Runtime` |
 | `kernel` | 契约：`Request`、`Event`、`Runtime`、`Loop`、`Channel`、`RuntimePlugin`、`SessionEventStore`、`Compactor`、`Observer` |
+| `channel/cli` | 可复用终端 channel：交互式 REPL 与单轮 `RunOnce`；渲染 assistant/tool 事件；实现 `hitl.Responder`（编号问题 + `(recommended)` 标记，审批 `y/N` 一次性授权） |
 | `stream` | 类型化消费层：`Normalize(kernel.Event)` → `stream.Event`（`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`）；`Run` 累积 `stream.Result` |
 | `callback` | 回调薄封装：`callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` —— `kernel.RuntimePlugin`，每次 Run 调用 `kernel.Observer` 的 `OnRunStart` / `OnEvent` / `OnRunEnd` |
@@ -318,6 +319,12 @@ store, _ := session.NewJSONLStore("./sessions")
 // 把 store、&session.Plugin{}、&observer.Plugin{} 注册为 ioc 组件；
 // Plugins []kernel.RuntimePlugin `wire:""` 的宿主会同时收到这两个插件。
 ```
+
+## 示例：codeviewer HITL CLI
+
+[`examples/codeviewer`](examples/codeviewer/README.md) 是一个可运行的端到端 demo：终端 CLI channel + 真实 MiniMax 模型，查看一个小型 Go 示例仓库。它演示了带显式 `recommended` 选项的 `ask_user_question`、每次 `read_file` 的强制审批、跨轮 session JSONL 持久化，以及 CLI 作为 `hitl.Responder` 的完整链路。
+
+真实运行记录见 [`examples/codeviewer/transcripts/live-demo.txt`](examples/codeviewer/transcripts/live-demo.txt) 和 [`live-demo-followup.txt`](examples/codeviewer/transcripts/live-demo-followup.txt)（路径已脱敏）。运行方式见 demo README；仓库不保存任何 API key。
 
 ## 限制
 
