@@ -13,9 +13,9 @@ import (
 )
 
 type ModelChoice struct {
-	Fast model.BaseChatModel   "wire:\",qualifier=fast\""
-	Deep model.BaseChatModel   "wire:\",qualifier=deep\""
-	All  []model.BaseChatModel "wire:\"\""
+	Fast model.AgenticModel   "wire:\",qualifier=fast\""
+	Deep model.AgenticModel   "wire:\",qualifier=deep\""
+	All  []model.AgenticModel "wire:\"\""
 }
 
 func TestQualifiedModelSelection(t *testing.T) {
@@ -34,12 +34,12 @@ func TestQualifiedModelSelection(t *testing.T) {
 	if len(choice.All) != 2 {
 		t.Fatalf("all models = %d, want 2", len(choice.All))
 	}
-	msg, err := choice.Fast.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")})
-	if err != nil || msg.Content != "fast-reply" {
-		t.Fatalf("fast.Generate = %v, %v", msg, err)
+	msg, err := choice.Fast.Generate(context.Background(), []*schema.AgenticMessage{schema.UserAgenticMessage("hi")})
+	if err != nil || agenticText(msg) != "fast-reply" {
+		t.Fatalf("fast.Generate = %v, %v", agenticText(msg), err)
 	}
-	msg, err = choice.Deep.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")})
-	if err != nil || msg.Content != "deep-reply" {
-		t.Fatalf("deep.Generate = %v, %v", msg, err)
+	msg, err = choice.Deep.Generate(context.Background(), []*schema.AgenticMessage{schema.UserAgenticMessage("hi")})
+	if err != nil || agenticText(msg) != "deep-reply" {
+		t.Fatalf("deep.Generate = %v, %v", agenticText(msg), err)
 	}
 }

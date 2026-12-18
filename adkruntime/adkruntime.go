@@ -1,5 +1,5 @@
-// Package adkruntime adapts an Eino ADK Agent/Runner to eino-ioc's standard
-// kernel.Runtime contract.
+// Package adkruntime adapts a typed Eino ADK Agent/Runner (AgenticMessage path)
+// to eino-ioc's standard kernel.Runtime contract.
 package adkruntime
 
 import (
@@ -15,35 +15,42 @@ import (
 )
 
 // Config is the ioc-friendly input to New.
+// Agent must be a typed ADK agent using *schema.AgenticMessage
+// (for example the result of adk.NewTypedChatModelAgent).
 type Config struct {
-	Agent           adk.Agent
+	Agent           adk.TypedAgent[*schema.AgenticMessage]
 	EnableStreaming bool
 	CheckPointStore adk.CheckPointStore
 }
 
-// Runtime implements kernel.Runtime over an Eino ADK Runner.
+// Runtime implements kernel.Runtime over an Eino ADK TypedRunner on the
+// AgenticMessage path.
 type Runtime struct {
-	runner *adk.Runner
+	runner *adk.TypedRunner[*schema.AgenticMessage]
 }
 
-// New builds a kernel.Runtime backed by an Eino ADK agent.
+// New builds a kernel.Runtime backed by an Eino ADK agentic agent.
 func New(ctx context.Context, cfg *Config) (*Runtime, error) {
 	if cfg == nil || cfg.Agent == nil {
 		return nil, errors.New("adkruntime: nil agent")
 	}
-	return &Runtime{runner: adk.NewRunner(ctx, adk.RunnerConfig{
+	return &Runtime{runner: adk.NewTypedRunner(adk.TypedRunnerConfig[*schema.AgenticMessage]{
 		Agent:           cfg.Agent,
 		EnableStreaming: cfg.EnableStreaming,
 		CheckPointStore: cfg.CheckPointStore,
 	})}, nil
 }
 
-// FromRunner wraps an existing Runner.
-func FromRunner(r *adk.Runner) *Runtime { return &Runtime{runner: r} }
+// FromRunner wraps an existing typed Runner.
+func FromRunner(r *adk.TypedRunner[*schema.AgenticMessage]) *Runtime {
+	return &Runtime{runner: r}
+}
 
-// Run executes req through the ADK Runner and maps AgentEvents to standard
-// kernel.Events. Every MessageOutput (complete messages and stream chunks) is
-// emitted as EventMessage. A final EventDone carries the last reported usage.
+// Run executes req through the typed ADK Runner and maps AgentEvents to
+// standard kernel.Events. Every MessageOutput (complete AgenticMessage or
+// stream chunk) is emitted as EventMessage with its agentic role. Tool calls
+// and tool results stay in the message's ContentBlocks. A final EventDone
+// carries the last reported usage.
 func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.EmitFunc) error {
 	if r == nil || r.runner == nil {
 		return errors.New("adkruntime: nil runner")
@@ -84,18 +91,18 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 			}
 			continue
 		}
-		if mo.Message == nil {
+		msg := mo.Message
+		if msg == nil {
 			continue
 		}
-		if mo.Message.ResponseMeta != nil && mo.Message.ResponseMeta.Usage != nil {
-			lastUsage = mo.Message.ResponseMeta.Usage
+		if msg.ResponseMeta != nil && msg.ResponseMeta.TokenUsage != nil {
+			lastUsage = msg.ResponseMeta.TokenUsage
 		}
 		if err := emit(kernel.Event{
 			Type:      kernel.EventMessage,
 			AgentName: ev.AgentName,
-			Role:      mo.Role,
-			ToolName:  mo.ToolName,
-			Message:   mo.Message,
+			Role:      agenticRole(mo.AgenticRole, msg),
+			Message:   msg,
 		}); err != nil {
 			return err
 		}
@@ -103,7 +110,17 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 	return emit(kernel.Event{Type: kernel.EventDone, Usage: lastUsage})
 }
 
-func consumeStream(agentName string, mo *adk.MessageVariant, emit kernel.EmitFunc, lastUsage **schema.TokenUsage) error {
+func agenticRole(moRole schema.AgenticRoleType, msg *schema.AgenticMessage) schema.AgenticRoleType {
+	if moRole != "" {
+		return moRole
+	}
+	if msg != nil {
+		return msg.Role
+	}
+	return ""
+}
+
+func consumeStream(agentName string, mo *adk.TypedMessageVariant[*schema.AgenticMessage], emit kernel.EmitFunc, lastUsage **schema.TokenUsage) error {
 	defer mo.MessageStream.Close()
 	for {
 		chunk, err := mo.MessageStream.Recv()
@@ -116,14 +133,13 @@ func consumeStream(agentName string, mo *adk.MessageVariant, emit kernel.EmitFun
 		if chunk == nil {
 			continue
 		}
-		if chunk.ResponseMeta != nil && chunk.ResponseMeta.Usage != nil {
-			*lastUsage = chunk.ResponseMeta.Usage
+		if chunk.ResponseMeta != nil && chunk.ResponseMeta.TokenUsage != nil {
+			*lastUsage = chunk.ResponseMeta.TokenUsage
 		}
 		if err := emit(kernel.Event{
 			Type:      kernel.EventMessage,
 			AgentName: agentName,
-			Role:      mo.Role,
-			ToolName:  mo.ToolName,
+			Role:      agenticRole(mo.AgenticRole, chunk),
 			Message:   chunk,
 		}); err != nil {
 			return err

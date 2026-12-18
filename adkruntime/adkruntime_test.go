@@ -18,24 +18,27 @@ type stubChat struct {
 	parts []string
 }
 
-func (s *stubChat) Generate(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
-	return &schema.Message{
-		Role:    schema.Assistant,
-		Content: s.text,
-		ResponseMeta: &schema.ResponseMeta{FinishReason: "stop", Usage: &schema.TokenUsage{
+func (s *stubChat) Generate(_ context.Context, _ []*schema.AgenticMessage, _ ...model.Option) (*schema.AgenticMessage, error) {
+	return &schema.AgenticMessage{
+		Role:          schema.AgenticRoleTypeAssistant,
+		ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: s.text})},
+		ResponseMeta: &schema.AgenticResponseMeta{TokenUsage: &schema.TokenUsage{
 			PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15,
 		}},
 	}, nil
 }
 
-func (s *stubChat) Stream(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
-	chunks := make([]*schema.Message, 0, len(s.parts)+1)
+func (s *stubChat) Stream(_ context.Context, _ []*schema.AgenticMessage, _ ...model.Option) (*schema.StreamReader[*schema.AgenticMessage], error) {
+	chunks := make([]*schema.AgenticMessage, 0, len(s.parts)+1)
 	for _, p := range s.parts {
-		chunks = append(chunks, &schema.Message{Role: schema.Assistant, Content: p})
+		chunks = append(chunks, &schema.AgenticMessage{
+			Role:          schema.AgenticRoleTypeAssistant,
+			ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: p})},
+		})
 	}
-	chunks = append(chunks, &schema.Message{
-		Role: schema.Assistant,
-		ResponseMeta: &schema.ResponseMeta{FinishReason: "stop", Usage: &schema.TokenUsage{
+	chunks = append(chunks, &schema.AgenticMessage{
+		Role: schema.AgenticRoleTypeAssistant,
+		ResponseMeta: &schema.AgenticResponseMeta{TokenUsage: &schema.TokenUsage{
 			PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15,
 		}},
 	})
@@ -45,14 +48,14 @@ func (s *stubChat) Stream(_ context.Context, _ []*schema.Message, _ ...model.Opt
 func newADKRuntime(t *testing.T, streaming bool, chat *stubChat) *adkruntime.Runtime {
 	t.Helper()
 	ctx := context.Background()
-	ag, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
+	ag, err := adk.NewTypedChatModelAgent(ctx, &adk.TypedChatModelAgentConfig[*schema.AgenticMessage]{
 		Name:        "stub-agent",
 		Description: "stub",
 		Instruction: "answer briefly",
 		Model:       chat,
 	})
 	if err != nil {
-		t.Fatalf("NewChatModelAgent: %v", err)
+		t.Fatalf("NewTypedChatModelAgent: %v", err)
 	}
 	rt, err := adkruntime.New(ctx, &adkruntime.Config{Agent: ag, EnableStreaming: streaming})
 	if err != nil {
@@ -61,11 +64,24 @@ func newADKRuntime(t *testing.T, streaming bool, chat *stubChat) *adkruntime.Run
 	return rt
 }
 
+func agenticText(msg *schema.AgenticMessage) string {
+	if msg == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, block := range msg.ContentBlocks {
+		if block.AssistantGenText != nil {
+			b.WriteString(block.AssistantGenText.Text)
+		}
+	}
+	return b.String()
+}
+
 func TestRunMapsADKMessagesToKernelEvents(t *testing.T) {
 	rt := newADKRuntime(t, false, &stubChat{text: "stub reply"})
 	var events []kernel.Event
 	err := rt.Run(context.Background(), &kernel.Request{
-		Messages: []*schema.Message{schema.UserMessage("hi")},
+		Messages: []*schema.AgenticMessage{schema.UserAgenticMessage("hi")},
 	}, func(ev kernel.Event) error {
 		events = append(events, ev)
 		return nil
@@ -78,8 +94,8 @@ func TestRunMapsADKMessagesToKernelEvents(t *testing.T) {
 	}
 	var reply strings.Builder
 	for _, ev := range events {
-		if ev.Type == kernel.EventMessage && ev.Message != nil && ev.Role == schema.Assistant {
-			reply.WriteString(ev.Message.Content)
+		if ev.Type == kernel.EventMessage && ev.Message != nil && ev.Role == schema.AgenticRoleTypeAssistant {
+			reply.WriteString(agenticText(ev.Message))
 		}
 	}
 	if reply.String() != "stub reply" {
@@ -95,7 +111,7 @@ func TestRunStreamsChunksThroughKernelEvents(t *testing.T) {
 	var events []kernel.Event
 	err := rt.Run(context.Background(), &kernel.Request{
 		Stream:   true,
-		Messages: []*schema.Message{schema.UserMessage("hi")},
+		Messages: []*schema.AgenticMessage{schema.UserAgenticMessage("hi")},
 	}, func(ev kernel.Event) error {
 		events = append(events, ev)
 		return nil
@@ -105,8 +121,8 @@ func TestRunStreamsChunksThroughKernelEvents(t *testing.T) {
 	}
 	var reply strings.Builder
 	for _, ev := range events {
-		if ev.Type == kernel.EventMessage && ev.Message != nil && ev.Role == schema.Assistant {
-			reply.WriteString(ev.Message.Content)
+		if ev.Type == kernel.EventMessage && ev.Message != nil && ev.Role == schema.AgenticRoleTypeAssistant {
+			reply.WriteString(agenticText(ev.Message))
 		}
 	}
 	if reply.String() != "hello " {

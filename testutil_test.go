@@ -6,31 +6,51 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
 
-// stubModel is a tiny model.BaseChatModel used by the tests.
+// stubModel is a tiny model.AgenticModel used by the tests.
 type stubModel struct {
 	reply       string
 	totalTokens int
 }
 
-func (s *stubModel) Generate(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
-	return &schema.Message{
-		Role: schema.Assistant, Content: s.reply,
-		ResponseMeta: &schema.ResponseMeta{FinishReason: "stop", Usage: &schema.TokenUsage{TotalTokens: s.totalTokens}},
-	}, nil
+func agenticAssistant(text string, totalTokens int) *schema.AgenticMessage {
+	return &schema.AgenticMessage{
+		Role:          schema.AgenticRoleTypeAssistant,
+		ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: text})},
+		ResponseMeta:  &schema.AgenticResponseMeta{TokenUsage: &schema.TokenUsage{TotalTokens: totalTokens}},
+	}
 }
 
-func (s *stubModel) Stream(_ context.Context, _ []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
-	chunks := []*schema.Message{{Role: schema.Assistant, Content: s.reply}}
+func agenticText(msg *schema.AgenticMessage) string {
+	if msg == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, block := range msg.ContentBlocks {
+		if block.AssistantGenText != nil {
+			b.WriteString(block.AssistantGenText.Text)
+		}
+	}
+	return b.String()
+}
+
+func (s *stubModel) Generate(_ context.Context, _ []*schema.AgenticMessage, _ ...model.Option) (*schema.AgenticMessage, error) {
+	return agenticAssistant(s.reply, s.totalTokens), nil
+}
+
+func (s *stubModel) Stream(_ context.Context, _ []*schema.AgenticMessage, _ ...model.Option) (*schema.StreamReader[*schema.AgenticMessage], error) {
+	chunks := []*schema.AgenticMessage{agenticAssistant(s.reply, 0)}
 	if s.totalTokens > 0 {
-		chunks = append(chunks, &schema.Message{ResponseMeta: &schema.ResponseMeta{
-			FinishReason: "stop", Usage: &schema.TokenUsage{TotalTokens: s.totalTokens},
-		}})
+		chunks = append(chunks, &schema.AgenticMessage{
+			Role:         schema.AgenticRoleTypeAssistant,
+			ResponseMeta: &schema.AgenticResponseMeta{TokenUsage: &schema.TokenUsage{TotalTokens: s.totalTokens}},
+		})
 	}
 	return schema.StreamReaderFromArray(chunks), nil
 }

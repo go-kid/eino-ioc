@@ -18,7 +18,7 @@ func TestModelPostProcessorWrapsChatModel(t *testing.T) {
 	defer ts.Close()
 
 	root := &ChatRoot{}
-	pp := einoioc.NewModelPostProcessor(func(next model.BaseChatModel) model.BaseChatModel {
+	pp := einoioc.NewModelPostProcessor(func(next model.AgenticModel) model.AgenticModel {
 		return einoioc.NewCountingModel(next)
 	})
 	a, err := ioc.Run(
@@ -35,7 +35,7 @@ func TestModelPostProcessorWrapsChatModel(t *testing.T) {
 		t.Fatalf("post-processor did not wrap the model: %T", root.Model)
 	}
 	for i := 0; i < 2; i++ {
-		if _, err := cm.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")}); err != nil {
+		if _, err := cm.Generate(context.Background(), []*schema.AgenticMessage{schema.UserAgenticMessage("hi")}); err != nil {
 			t.Fatal(err)
 		}
 	}

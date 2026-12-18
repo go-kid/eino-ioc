@@ -14,7 +14,7 @@ import (
 )
 
 type ChatRoot struct {
-	Model model.BaseChatModel "wire:\"\""
+	Model model.AgenticModel "wire:\"\""
 }
 
 func TestChatModelComponentWiredByIOC(t *testing.T) {
@@ -34,17 +34,17 @@ func TestChatModelComponentWiredByIOC(t *testing.T) {
 	defer a.Close()
 
 	if root.Model == nil {
-		t.Fatal("model.BaseChatModel was not injected")
+		t.Fatal("model.AgenticModel was not injected")
 	}
-	if comp.BaseChatModel == nil {
+	if comp.AgenticModel == nil {
 		t.Fatal("ChatModelComponent AfterPropertiesSet did not build a model")
 	}
-	msg, err := root.Model.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")})
+	msg, err := root.Model.Generate(context.Background(), []*schema.AgenticMessage{schema.UserAgenticMessage("hi")})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if msg.Content != "stub answer" {
-		t.Fatalf("content = %q", msg.Content)
+	if agenticText(msg) != "stub answer" {
+		t.Fatalf("content = %q", agenticText(msg))
 	}
 	if got["model"] != "MiniMax-M4" || got["reasoning_effort"] != "low" || got["max_completion_tokens"] != float64(64) {
 		t.Fatalf("request body = %v", got)

@@ -7,3 +7,10 @@ eino:
     max_completion_tokens: 2048
     reasoning_effort: low
     timeout_seconds: 120
+  loop:
+    # Built-in loop/adkchat plugin (ADK ChatModelAgent: chat or ReAct with tools).
+    agent_name: eino-ioc-example
+    description: An Eino agent wired by go-kid/ioc
+    instruction: You are a concise assistant. Use the add tool for arithmetic.
+    max_iterations: 20
+    enable_streaming: true

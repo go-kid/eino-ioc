@@ -8,11 +8,12 @@ import (
 )
 
 // Request is the standard object a Channel hands to a Runtime.
-// Messages carry the full input (history included) in Eino's schema form.
+// Messages use Eino's AgenticMessage representation; eino-ioc only supports
+// the AgenticModel message path.
 type Request struct {
 	ID        string
 	SessionID string
-	Messages  []*schema.Message
+	Messages  []*schema.AgenticMessage
 	Stream    bool
 	Metadata  map[string]any
 }
@@ -21,11 +22,12 @@ type Request struct {
 type EventType string
 
 const (
-	// EventMessage carries one schema.Message: a complete message, or (with
-	// ADK streaming enabled) one stream chunk.
+	// EventMessage carries one *schema.AgenticMessage: a complete agentic message,
+	// or (with ADK streaming enabled) one stream chunk. Tool calls and tool
+	// results are represented by ContentBlocks inside the message.
 	EventMessage EventType = "message"
 	// EventDone marks the end of a successful Run. Usage, when known, is
-	// the last usage reported by the runtime.
+	// the last usage reported by the runtime's AgenticResponseMeta.
 	EventDone EventType = "done"
 )
 
@@ -33,9 +35,8 @@ const (
 type Event struct {
 	Type      EventType
 	AgentName string
-	Role      schema.RoleType
-	ToolName  string
-	Message   *schema.Message
+	Role      schema.AgenticRoleType
+	Message   *schema.AgenticMessage
 	Usage     *schema.TokenUsage
 	Data      any
 }
@@ -47,6 +48,19 @@ type EmitFunc func(Event) error
 // lives in the adkruntime package.
 type Runtime interface {
 	Run(ctx context.Context, req *Request, emit EmitFunc) error
+}
+
+// Loop is the build-time plugin seam for an agent loop. A loop component owns
+// its own injected dependencies (an AgenticModel, tools, loop config), builds
+// the Eino ADK agent/runtime, and returns it as a Runtime. The built-in
+// implementation is loop/adkchat (ChatModelAgent: plain chat without tools,
+// ReAct when tools are present); new loops (for example DeepAgent) are added
+// as additional implementations.
+//
+// RuntimePlugin, in contrast, decorates an already-built Runtime for each run.
+type Loop interface {
+	Name() string
+	Build(ctx context.Context) (Runtime, error)
 }
 
 // Channel adapts one kind of ingress (HTTP APIs, WeChat, DingTalk, a packet
@@ -75,14 +89,14 @@ func Chain(base Runtime, plugins ...RuntimePlugin) Runtime {
 
 // SessionStore is the replaceable session plugin seam.
 type SessionStore interface {
-	Load(ctx context.Context, sessionID string) ([]*schema.Message, error)
-	Save(ctx context.Context, sessionID string, messages []*schema.Message) error
+	Load(ctx context.Context, sessionID string) ([]*schema.AgenticMessage, error)
+	Save(ctx context.Context, sessionID string, messages []*schema.AgenticMessage) error
 }
 
 // Compactor is the replaceable context-compaction plugin seam. It returns the
 // messages that should be sent to the runtime.
 type Compactor interface {
-	Compact(ctx context.Context, messages []*schema.Message) ([]*schema.Message, error)
+	Compact(ctx context.Context, messages []*schema.AgenticMessage) ([]*schema.AgenticMessage, error)
 }
 
 // Observer is the replaceable logging/tracing/metrics plugin seam.

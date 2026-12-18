@@ -29,7 +29,7 @@ func (p *recordPlugin) Wrap(next kernel.Runtime) kernel.Runtime {
 
 func TestChainOrdersPluginsOutermostFirst(t *testing.T) {
 	base := funcRuntime(func(_ context.Context, _ *kernel.Request, emit kernel.EmitFunc) error {
-		if err := emit(kernel.Event{Type: kernel.EventMessage, Message: &schema.Message{Role: schema.Assistant, Content: "ok"}}); err != nil {
+		if err := emit(kernel.Event{Type: kernel.EventMessage, Message: &schema.AgenticMessage{Role: schema.AgenticRoleTypeAssistant, ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: "ok"})}}}); err != nil {
 			return err
 		}
 		return emit(kernel.Event{Type: kernel.EventDone})

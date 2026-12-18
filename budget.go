@@ -16,7 +16,7 @@ import (
 var ErrBudgetExceeded = errors.New("einoioc: token budget exceeded")
 
 // TokenBudget is a concurrency-safe total-token budget. "Total tokens" means
-// the provider-reported ResponseMeta.Usage.TotalTokens (reasoning included).
+// the provider-reported ResponseMeta.TokenUsage.TotalTokens (reasoning included).
 type TokenBudget struct {
 	limit int64
 	used  atomic.Int64
@@ -49,19 +49,19 @@ func (b *TokenBudget) add(n int64) {
 	}
 }
 
-// BudgetModel wraps an Eino chat model with a TokenBudget check. It counts usage
-// reported by Generate and by the chunks of Stream (Eino puts usage in the last
-// chunk of an OpenAI-compatible stream).
+// BudgetModel wraps an Eino AgenticModel with a TokenBudget check. It counts
+// usage reported by Generate and by the chunks of Stream (usage normally arrives
+// in the final chunk).
 type BudgetModel struct {
-	model.BaseChatModel
+	model.AgenticModel
 	Budget *TokenBudget
 }
 
-func NewBudgetModel(next model.BaseChatModel, budget *TokenBudget) *BudgetModel {
-	return &BudgetModel{BaseChatModel: next, Budget: budget}
+func NewBudgetModel(next model.AgenticModel, budget *TokenBudget) *BudgetModel {
+	return &BudgetModel{AgenticModel: next, Budget: budget}
 }
 
-func (m *BudgetModel) Unwrap() model.BaseChatModel { return m.BaseChatModel }
+func (m *BudgetModel) Unwrap() model.AgenticModel { return m.AgenticModel }
 
 func (m *BudgetModel) check() error {
 	if m.Budget == nil {
@@ -73,11 +73,11 @@ func (m *BudgetModel) check() error {
 	return nil
 }
 
-func usageTokens(msg *schema.Message) int64 {
-	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil {
+func usageTokens(msg *schema.AgenticMessage) int64 {
+	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.TokenUsage == nil {
 		return 0
 	}
-	u := msg.ResponseMeta.Usage
+	u := msg.ResponseMeta.TokenUsage
 	if u.TotalTokens > 0 {
 		return int64(u.TotalTokens)
 	}
@@ -87,27 +87,27 @@ func usageTokens(msg *schema.Message) int64 {
 	return 0
 }
 
-func (m *BudgetModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+func (m *BudgetModel) Generate(ctx context.Context, in []*schema.AgenticMessage, opts ...model.Option) (*schema.AgenticMessage, error) {
 	if err := m.check(); err != nil {
 		return nil, err
 	}
-	msg, err := m.BaseChatModel.Generate(ctx, in, opts...)
+	msg, err := m.AgenticModel.Generate(ctx, in, opts...)
 	if err == nil {
 		m.Budget.add(usageTokens(msg))
 	}
 	return msg, err
 }
 
-func (m *BudgetModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+func (m *BudgetModel) Stream(ctx context.Context, in []*schema.AgenticMessage, opts ...model.Option) (*schema.StreamReader[*schema.AgenticMessage], error) {
 	if err := m.check(); err != nil {
 		return nil, err
 	}
-	sr, err := m.BaseChatModel.Stream(ctx, in, opts...)
+	sr, err := m.AgenticModel.Stream(ctx, in, opts...)
 	if err != nil {
 		return nil, err
 	}
 	var seen int64
-	return schema.StreamReaderWithConvert(sr, func(chunk *schema.Message) (*schema.Message, error) {
+	return schema.StreamReaderWithConvert(sr, func(chunk *schema.AgenticMessage) (*schema.AgenticMessage, error) {
 		if t := usageTokens(chunk); t > seen {
 			m.Budget.add(t - seen)
 			seen = t
@@ -116,14 +116,14 @@ func (m *BudgetModel) Stream(ctx context.Context, in []*schema.Message, opts ...
 	}), nil
 }
 
-// NewBudgetPostProcessor builds a ModelPostProcessor that wraps every chat
+// NewBudgetPostProcessor builds a ModelPostProcessor that wraps every agentic
 // model in a BudgetModel sharing one budget. Read the returned TokenBudget to
 // observe usage.
 func NewBudgetPostProcessor(limit int64) (*ModelPostProcessor, *TokenBudget) {
 	budget := NewTokenBudget(limit)
-	return NewModelPostProcessor(func(next model.BaseChatModel) model.BaseChatModel {
+	return NewModelPostProcessor(func(next model.AgenticModel) model.AgenticModel {
 		return NewBudgetModel(next, budget)
 	}), budget
 }
 
-var _ model.BaseChatModel = (*BudgetModel)(nil)
+var _ model.AgenticModel = (*BudgetModel)(nil)

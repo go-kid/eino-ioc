@@ -5,12 +5,12 @@ import (
 	"github.com/go-kid/ioc/container"
 )
 
-// ModelMiddleware decorates an Eino chat model. Returning nil leaves the model
-// untouched. Typical uses are tracing, caching, retry and token budgeting.
-type ModelMiddleware func(next model.BaseChatModel) model.BaseChatModel
+// ModelMiddleware decorates an Eino agentic model. Returning nil leaves the
+// model untouched. Typical uses are tracing, caching, retry and token budgeting.
+type ModelMiddleware func(next model.AgenticModel) model.AgenticModel
 
 // ModelPostProcessor is an ioc ComponentPostProcessor that applies Middleware
-// to every model.BaseChatModel component after initialization. Register it as a
+// to every model.AgenticModel component after initialization. Register it as a
 // normal ioc component. All consumers then see the decorated model.
 type ModelPostProcessor struct {
 	Middleware ModelMiddleware
@@ -28,7 +28,7 @@ func (p *ModelPostProcessor) PostProcessAfterInitialization(component any, compo
 	if p == nil || p.Middleware == nil {
 		return component, nil
 	}
-	m, ok := component.(model.BaseChatModel)
+	m, ok := component.(model.AgenticModel)
 	if !ok {
 		return component, nil
 	}

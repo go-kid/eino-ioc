@@ -4,22 +4,23 @@
 
 [CloudWeGo Eino](https://github.com/cloudwego/eino) integration helpers for [go-kid/ioc](https://github.com/go-kid/ioc).
 
-> **v0.2 direction**: eino-ioc is the pluginized assembly shell around Eino agents — **channel + runtime** plus replaceable plugin seams (sessions, compaction, observer, model middleware). See [docs/architecture.md](docs/architecture.md) for contracts and the roadmap.
+> **v0.2 direction**: eino-ioc is the pluginized assembly shell around Eino agents — **channel + runtime + loop plugin** plus replaceable seams (sessions, compaction, observer, model middleware). See [docs/architecture.md](docs/architecture.md).
 
-New in this scaffold: `kernel` (Request/Event/Runtime/Channel seams) and `adkruntime` (Eino ADK adapter). The generic `effect`, `events` and `assembly` packages were promoted to go-kid/ioc and now live at `github.com/go-kid/ioc/ext/effect`, `.../ext/events` and `.../ext/assembly` (this module pins ioc `v1.6.5-0.20261218161138-bff29b77312b`).
-
-`eino-ioc` does not replace either framework. It is a small set of glue for the places where their abstractions meet:
+This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*schema.AgenticMessage` (eino-ext `agenticopenai`). The classic `model.BaseChatModel` / `*schema.Message` adapters are intentionally not supported.
 
 | Helper | What it does |
 |---|---|
-| `ChatModelComponent` | Binds the `eino.chat` config subtree to an OpenAI-compatible Eino chat model and exposes it as `model.BaseChatModel` |
-| `QualifiedModel` | Gives a chat model an ioc qualifier / component name: fast vs. deep models without boilerplate |
-| `ModelPostProcessor` | ioc `ComponentPostProcessor` that decorates every `model.BaseChatModel` (tracing, retry, budget, ...) |
+| `ChatModelComponent` | Binds the `eino.chat` config subtree to an OpenAI-compatible Eino **AgenticModel** (`agenticopenai.ChatModel`) and exposes it as `model.AgenticModel` |
+| `QualifiedModel` | Gives an agentic model an ioc qualifier / component name: fast vs. deep models without boilerplate |
+| `ModelPostProcessor` | ioc `ComponentPostProcessor` that decorates every `model.AgenticModel` (tracing, retry, budget, ...) |
 | `CountingModel` | A tiny middleware example that counts Generate/Stream calls |
 | `TokenBudget`, `BudgetModel` | A total-token budget guard, checked before each model call |
-| `NewBudgetPostProcessor` | Convenience: one post-processor + one budget shared by all chat models |
+| `NewBudgetPostProcessor` | Convenience: one post-processor + one budget shared by all models |
+| `loop/adkchat.Loop` | The built-in `kernel.Loop` plugin: builds an ADK `TypedChatModelAgent` from the injected AgenticModel, tools and `eino.loop` config (chat, or ReAct with tools) |
+| `adkruntime` | Low-level adapter: typed ADK `Runner` (`*schema.AgenticMessage`) → `kernel.Runtime` |
+| `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionStore`, `Compactor`, `Observer` |
 
-Requires Go 1.21+. Developed and tested against `eino v0.9.24`, `eino-ext/components/model/openai v0.1.13` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
+Requires Go 1.22+ (agenticopenai requires Go 1.22). Developed and tested against `eino v0.9.24`, `eino-ext/components/model/agenticopenai v0.2.5` and `go-kid/ioc v1.6.5-0.20261218161138-bff29b77312b`.
 
 ## Install
 
@@ -27,7 +28,7 @@ Requires Go 1.21+. Developed and tested against `eino v0.9.24`, `eino-ext/compon
 go get github.com/go-kid/eino-ioc
 ```
 
-## Quick start: config -> chat model
+## Quick start: config -> agentic model
 
 ```yaml
 # config.yaml
@@ -59,7 +60,7 @@ import (
 )
 
 type App struct {
-	Model model.BaseChatModel `wire:""`
+	Model model.AgenticModel `wire:""`
 }
 
 func main() {
@@ -76,23 +77,23 @@ func main() {
 	defer a.Close()
 
 	msg, err := root.Model.Generate(context.Background(),
-		[]*schema.Message{schema.UserMessage("Hello!")})
-	fmt.Println(msg.Content, err)
+		[]*schema.AgenticMessage{schema.UserAgenticMessage("Hello!")})
+	fmt.Println(msg, err)
 }
 ```
 
-`ChatModelComponent` embeds `model.BaseChatModel` and builds the real `*openai.ChatModel` in `AfterPropertiesSet(ctx)`. ioc has no constructor injection, so the lifecycle callback is the natural place to call `einoopenai.NewChatModel`.
+`ChatModelComponent` embeds `model.AgenticModel` and builds `*agenticopenai.ChatModel` in `AfterPropertiesSet(ctx)` via `agenticopenai.NewChatModel`. ioc has no constructor injection, so the lifecycle callback is the natural place to construct it. Text lives in `AgenticMessage.ContentBlocks` (`AssistantGenText`), and tool calls/results are content blocks too.
 
 To use a different config prefix, declare your own tiny component:
 
 ```go
 type MyModel struct {
-	model.BaseChatModel
+	model.AgenticModel
 	Cfg *einoioc.ChatConfig `prefix:"my.chat"`
 }
 func (m *MyModel) AfterPropertiesSet(ctx context.Context) error {
 	cm, err := m.Cfg.NewChatModel(ctx)
-	m.BaseChatModel = cm
+	m.AgenticModel = cm
 	return err
 }
 ```
@@ -104,26 +105,26 @@ fast := einoioc.NewQualifiedModel(fastModel, "fast")
 deep := einoioc.NewQualifiedModel(deepModel, "deep")
 
 type Router struct {
-	Fast model.BaseChatModel   `wire:",qualifier=fast"`
-	Deep model.BaseChatModel   `wire:",qualifier=deep"`
-	All  []model.BaseChatModel `wire:""`
+	Fast model.AgenticModel   `wire:",qualifier=fast"`
+	Deep model.AgenticModel   `wire:",qualifier=deep"`
+	All  []model.AgenticModel `wire:""`
 }
 
 a, _ := ioc.Run(app.SetComponents(&Router{}, fast, deep))
 ```
 
-`QualifiedModel` implements ioc's `Qualifier()` and `Naming()` interfaces. ioc rejects two components with the same component name, so every qualifier must be unique. Set `ComponentName` on the wrapper if you need a name different from the qualifier.
+`QualifiedModel` implements ioc `Qualifier()` and `Naming()`. ioc rejects two components with the same component name, so every qualifier must be unique. Set `ComponentName` on the wrapper if you need a name different from the qualifier.
 
-## AOP: decorate every chat model
+## AOP: decorate every agentic model
 
 ```go
-pp := einoioc.NewModelPostProcessor(func(next model.BaseChatModel) model.BaseChatModel {
+pp := einoioc.NewModelPostProcessor(func(next model.AgenticModel) model.AgenticModel {
 	return einoioc.NewCountingModel(next)
 })
 a, _ := ioc.Run(app.SetComponents(&root, &einoioc.ChatModelComponent{}, pp), ...)
 ```
 
-`ModelPostProcessor` is a regular ioc `ComponentPostProcessor`: after a `model.BaseChatModel` component is initialized, its `Middleware` may return a decorated replacement. Consumers then receive the wrapper. The same hook can add tracing, caching, retry or the token budget below to every model in the application.
+`ModelPostProcessor` is a regular ioc `ComponentPostProcessor`: after a `model.AgenticModel` component is initialized, its `Middleware` may return a decorated replacement. Consumers then receive the wrapper. The same hook can add tracing, caching, retry or the token budget below to every model in the application.
 
 ## Token budget
 
@@ -138,53 +139,62 @@ if errors.Is(err, einoioc.ErrBudgetExceeded) {
 fmt.Println(budget.Used(), budget.Remaining())
 ```
 
-Or let the post-processor share a single budget across all chat models:
+Or let the post-processor share a single budget across all models:
 
 ```go
 pp, budget := einoioc.NewBudgetPostProcessor(50_000)
 a, _ := ioc.Run(app.SetComponents(&root, &einoioc.ChatModelComponent{}, pp), ...)
 ```
 
-`TokenBudget` counts provider-reported `ResponseMeta.Usage.TotalTokens` (reasoning tokens included). The cap is checked **before** each call, so the last successful call may cross the limit slightly. For `Stream`, usage chunks are accounted as they arrive through `schema.StreamReaderWithConvert`. If a provider does not report usage, the budget sees 0 tokens for that call.
+`TokenBudget` counts provider-reported `ResponseMeta.TokenUsage.TotalTokens` (reasoning tokens included). The cap is checked **before** each call, so the last successful call may cross the limit slightly. For `Stream`, usage chunks are accounted as they arrive through `schema.StreamReaderWithConvert`. If a provider does not report usage, the budget sees 0 tokens for that call.
 
-## Pattern: tools + Eino ADK agent
+## Loop plugins: chat / ReAct via `kernel.Loop`
 
-ioc's interface-slice injection works directly with Eino tools:
+A loop is a build-time plugin: it owns or receives its dependencies, builds the ADK agent, and returns a `kernel.Runtime`. The built-in `loop/adkchat.Loop` is a `kernel.Loop` implementation: without tools it is a chat loop; with tools the ADK `ChatModelAgent` runs its ReAct loop. New loops (for example DeepAgent) are added as new `kernel.Loop` implementations.
+
+```yaml
+eino:
+  loop:
+    agent_name: eino-ioc-example
+    description: An Eino agent wired by go-kid/ioc
+    instruction: You are a concise assistant. Use the add tool for arithmetic.
+    max_iterations: 20
+    enable_streaming: true
+```
 
 ```go
 type Assistant struct {
-	Model model.BaseChatModel `wire:""`
-	Tools []tool.BaseTool      `wire:""`
+	Loop    kernel.Loop `wire:""`
+	Runtime kernel.Runtime
+}
 
-	Agent adk.Agent
+func (a *Assistant) AfterPropertiesSet(ctx context.Context) error {
+	rt, err := a.Loop.Build(ctx)
+	if err != nil {
+		return err
+	}
+	a.Runtime = rt
+	return nil
 }
 
 addTool, _ := utils.InferTool("add", "add two integers", add)
-
-func (a *Assistant) AfterPropertiesSet(ctx context.Context) error {
-	ag, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
-		Name:  "assistant",
-		Model: a.Model,
-		ToolsConfig: adk.ToolsConfig{
-			ToolsNodeConfig: compose.ToolsNodeConfig{Tools: a.Tools},
-		},
-	})
-	a.Agent = ag
-	return err
-}
-
-ioc.Run(app.SetComponents(&Assistant{}, &einoioc.ChatModelComponent{}, addTool), ...)
+root := &Assistant{}
+ioc.Run(app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, addTool), ...)
 ```
 
-Every registered `tool.BaseTool` appears in `Assistant.Tools` automatically. Combine this with ioc `ConditionalComponent` to enable tools by configuration. A complete compilable example is in `examples/agent`.
+`adkchat.Loop` injects `Model model.AgenticModel`, all registered tools through `[]tool.BaseTool` (optional slice), and optional config from `eino.loop`. It implements `Qualifier()`; with multiple loop plugins select it using the `wire:",qualifier=adk-chat"` field tag. Every registered tool is passed to the ADK agent automatically; combine with ioc `ConditionalComponent` to enable tools by configuration. Run the runtime with `kernel.Request{Messages: []*schema.AgenticMessage{...}}`; a complete compilable example is in `examples/agent`.
+
+`kernel.RuntimePlugin` is the per-run decorator seam (`Wrap(next Runtime) Runtime`); `kernel.Loop` selects/builds the loop. They are separate plugin points.
 
 ## Limits and notes
 
-- v0.1 wraps the OpenAI-compatible adapter only (`eino-ext/components/model/openai`). Other Eino model adapters can be wired the same way with a small component.
-- `ChatModelComponent` uses the fixed config prefix `eino.chat`.
-- Reasoning effort values are passed through to the adapter; its exported constants only cover `low` / `medium` / `high`. Provider-specific values such as MiniMax's `max` use a type conversion and were not tested here.
+- Only the agentic path is supported: `model.AgenticModel`, `*schema.AgenticMessage`, `adk.TypedRunner[*schema.AgenticMessage]`. Legacy `model.BaseChatModel` / `*schema.Message` components are intentionally omitted.
+- `ChatModelComponent` uses the `agenticopenai.NewChatModel` (Chat Completions) adapter and the fixed prefix `eino.chat`. `agenticopenai.NewResponsesModel` is not wired yet.
+- `adkchat.Loop` uses the fixed prefix `eino.loop` and plugin name `adk-chat`. Other loop plugins can be added as new `kernel.Loop` implementations.
+- `reasoning_effort` is passed through as an `ExtraFields` top-level field; provider-specific values are not validated.
+- For agentic messages, `TypedMessageVariant.AgenticRole` carries the role; tool calls/results are content blocks, so there is no separate `ToolName` on `kernel.Event`.
 - The budget is a soft cap between calls; it is not a request timeout.
-- The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.BaseChatModel` interface.
+- The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.AgenticModel` interface.
 
 ## Development
 
@@ -193,7 +203,7 @@ go test ./... -count=1
 go vet ./...
 ```
 
-All tests use `httptest` and a local stub model; no network or API keys are required.
+All tests use `httptest` and local stub models; no network or API keys are required.
 
 ## License
 

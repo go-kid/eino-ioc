@@ -53,7 +53,7 @@ func TestBudgetModelStream(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text.WriteString(chunk.Content)
+		text.WriteString(agenticText(chunk))
 	}
 	if text.String() != "streamed" || budget.Used() != 9 {
 		t.Fatalf("text=%q used=%d", text.String(), budget.Used())
@@ -76,7 +76,7 @@ func TestBudgetPostProcessorWithIOC(t *testing.T) {
 	if _, ok := root.Model.(*einoioc.BudgetModel); !ok {
 		t.Fatalf("model type = %T, want *einoioc.BudgetModel", root.Model)
 	}
-	if _, err := root.Model.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")}); err != nil {
+	if _, err := root.Model.Generate(context.Background(), []*schema.AgenticMessage{schema.UserAgenticMessage("hi")}); err != nil {
 		t.Fatal(err)
 	}
 	if budget.Used() != 7 {
@@ -84,4 +84,4 @@ func TestBudgetPostProcessorWithIOC(t *testing.T) {
 	}
 }
 
-var _ model.BaseChatModel = (*einoioc.BudgetModel)(nil)
+var _ model.AgenticModel = (*einoioc.BudgetModel)(nil)

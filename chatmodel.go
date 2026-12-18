@@ -5,12 +5,14 @@ import (
 	"errors"
 	"time"
 
-	einoopenai "github.com/cloudwego/eino-ext/components/model/openai"
+	"github.com/cloudwego/eino-ext/components/model/agenticopenai"
 	"github.com/cloudwego/eino/components/model"
 )
 
-// ChatConfig is the ioc config subtree for an OpenAI-compatible Eino chat model.
-// ChatModelComponent binds it from the config prefix "eino.chat".
+// ChatConfig is the ioc config subtree for an OpenAI-compatible Eino
+// AgenticModel. ChatModelComponent binds it from the config prefix "eino.chat".
+// It builds agenticopenai.ChatModel, the agentic (AgenticMessage) adapter over
+// the OpenAI-compatible Chat Completions API.
 type ChatConfig struct {
 	BaseURL             string "yaml:\"base_url\" json:\"base_url\""
 	APIKey              string "yaml:\"api_key\" json:\"api_key\""
@@ -20,17 +22,17 @@ type ChatConfig struct {
 	TimeoutSeconds      int    "yaml:\"timeout_seconds\" json:\"timeout_seconds\""
 }
 
-// NewChatModel builds the Eino chat model described by the config. It calls
-// eino-ext's OpenAI-compatible adapter, so BaseURL should include the /v1 suffix
+// NewChatModel builds the Eino agentic model described by the config. It calls
+// eino-ext's agenticopenai adapter, so BaseURL should include the /v1 suffix
 // for MiniMax (https://api.minimaxi.com/v1).
-func (c *ChatConfig) NewChatModel(ctx context.Context) (model.BaseChatModel, error) {
+func (c *ChatConfig) NewChatModel(ctx context.Context) (model.AgenticModel, error) {
 	if c == nil {
 		return nil, errors.New("einoioc: nil ChatConfig")
 	}
 	if c.Model == "" {
 		return nil, errors.New("einoioc: chat config: model is required")
 	}
-	cfg := &einoopenai.ChatModelConfig{
+	cfg := &agenticopenai.ChatConfig{
 		BaseURL: c.BaseURL,
 		APIKey:  c.APIKey,
 		Model:   c.Model,
@@ -40,20 +42,22 @@ func (c *ChatConfig) NewChatModel(ctx context.Context) (model.BaseChatModel, err
 		cfg.MaxCompletionTokens = &n
 	}
 	if c.ReasoningEffort != "" {
-		cfg.ReasoningEffort = einoopenai.ReasoningEffortLevel(c.ReasoningEffort)
+		// agenticopenai.ChatConfig has no dedicated ReasoningEffort field;
+		// pass it through as the top-level extra field used by the provider.
+		cfg.ExtraFields = map[string]any{"reasoning_effort": c.ReasoningEffort}
 	}
 	if c.TimeoutSeconds > 0 {
 		cfg.Timeout = time.Duration(c.TimeoutSeconds) * time.Second
 	}
-	return einoopenai.NewChatModel(ctx, cfg)
+	return agenticopenai.NewChatModel(ctx, cfg)
 }
 
-// ChatModelComponent is an ioc component that builds an Eino chat model from
-// the "eino.chat" config subtree. It embeds model.BaseChatModel, so after
+// ChatModelComponent is an ioc component that builds an Eino AgenticModel from
+// the "eino.chat" config subtree. It embeds model.AgenticModel, so after
 // AfterPropertiesSet the component itself satisfies the Eino interface and can
-// be injected as model.BaseChatModel with the ioc wire tag.
+// be injected as model.AgenticModel with the ioc wire tag.
 type ChatModelComponent struct {
-	model.BaseChatModel
+	model.AgenticModel
 	Cfg *ChatConfig "prefix:\"eino.chat\""
 }
 
@@ -66,8 +70,8 @@ func (c *ChatModelComponent) AfterPropertiesSet(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	c.BaseChatModel = cm
+	c.AgenticModel = cm
 	return nil
 }
 
-var _ model.BaseChatModel = (*ChatModelComponent)(nil)
+var _ model.AgenticModel = (*ChatModelComponent)(nil)

@@ -2,15 +2,22 @@
 //
 // It provides:
 //   - ChatModelComponent: binds an "eino.chat" config subtree to an
-//     OpenAI-compatible Eino chat model. Other components inject it through
-//     the model.BaseChatModel interface with the ioc wire tag.
-//   - QualifiedModel: wraps a chat model so ioc's qualifier-based selection
+//     OpenAI-compatible Eino AgenticModel (eino-ext agenticopenai). Other
+//     components inject it through the model.AgenticModel interface with the
+//     ioc wire tag.
+//   - QualifiedModel: wraps an agentic model so ioc's qualifier-based selection
 //     (wire:",qualifier=fast") can choose between several models.
 //   - ModelPostProcessor: an ioc ComponentPostProcessor that decorates every
-//     model.BaseChatModel after initialization (token budgets, tracing, retry).
+//     model.AgenticModel after initialization (token budgets, tracing, retry).
 //   - TokenBudget and BudgetModel: a small total-token budget guard.
 //
+// The runtime contracts live in package kernel. Messages are
+// *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
+// path is intentionally unsupported. Agent loops are build-time plugins
+// implementing kernel.Loop; see loop/adkchat for the built-in ADK
+// ChatModelAgent loop and adkruntime for the lower-level ADK Runner adapter.
+//
 // ioc components are already-constructed values. Constructors that need a
-// context (for example einoopenai.NewChatModel) are called from the ioc
+// context (for example agenticopenai.NewChatModel) are called from the ioc
 // lifecycle callback AfterPropertiesSet(ctx).
 package einoioc

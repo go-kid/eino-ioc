@@ -1,5 +1,7 @@
-// Command agent is a compilable example: Eino ADK agent wired by go-kid/ioc.
-// Run it with a real config:  go run ./examples/agent -config ./examples/agent/config.example.yaml
+// Command agent is a compilable example: an AgenticModel + ADK loop plugin wired
+// by go-kid/ioc. Run it with a real config:
+//
+//	go run ./examples/agent -config ./examples/agent/config.example.yaml
 package main
 
 import (
@@ -9,48 +11,40 @@ import (
 	"os"
 	"time"
 
-	"github.com/cloudwego/eino/adk"
-	"github.com/cloudwego/eino/components/model"
-	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
-	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/schema"
 	"github.com/go-kid/ioc"
 	"github.com/go-kid/ioc/app"
 	"github.com/go-kid/ioc/configure/loader"
 
 	"github.com/go-kid/eino-ioc"
+	"github.com/go-kid/eino-ioc/kernel"
+	"github.com/go-kid/eino-ioc/loop/adkchat"
 )
 
 type AddInput struct {
-	A int "json:\"a\" jsonschema_description:\"first number\""
-	B int "json:\"b\" jsonschema_description:\"second number\""
+	A int `json:"a" jsonschema_description:"first number"`
+	B int `json:"b" jsonschema_description:"second number"`
 }
 
+// Assistant consumes the loop plugin: adkchat.Loop is selected through
+// kernel.Loop. Its Build result is the executable kernel.Runtime.
 type Assistant struct {
-	Model model.BaseChatModel "wire:\"\""
-	Tools []tool.BaseTool     "wire:\"\""
-	Agent adk.Agent
+	Loop    kernel.Loop `wire:""`
+	Runtime kernel.Runtime
 }
 
 func (a *Assistant) AfterPropertiesSet(ctx context.Context) error {
-	ag, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
-		Name:        "eino-ioc-example",
-		Description: "An Eino agent wired by go-kid/ioc",
-		Instruction: "You are a concise assistant. Use the add tool for arithmetic.",
-		Model:       a.Model,
-		ToolsConfig: adk.ToolsConfig{
-			ToolsNodeConfig: compose.ToolsNodeConfig{Tools: a.Tools},
-		},
-	})
+	rt, err := a.Loop.Build(ctx)
 	if err != nil {
 		return err
 	}
-	a.Agent = ag
+	a.Runtime = rt
 	return nil
 }
 
 func main() {
-	cfgPath := flag.String("config", "examples/agent/config.example.yaml", "YAML config with eino.chat subtree")
+	cfgPath := flag.String("config", "examples/agent/config.example.yaml", "YAML config with eino.chat and eino.loop subtrees")
 	question := flag.String("q", "Use the add tool to compute 2 + 3, then answer in one short sentence.", "question")
 	flag.Parse()
 
@@ -68,7 +62,7 @@ func main() {
 
 	root := &Assistant{}
 	a, err := ioc.Run(
-		app.SetComponents(root, &einoioc.ChatModelComponent{}, addTool),
+		app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, addTool),
 		app.SetConfigLoader(loader.NewRawLoader(cfg)),
 	)
 	if err != nil {
@@ -78,22 +72,25 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: root.Agent})
-	iter := runner.Query(ctx, *question)
-	for {
-		event, ok := iter.Next()
-		if !ok {
-			break
-		}
-		if event.Err != nil {
-			fmt.Fprintln(os.Stderr, event.Err)
-			os.Exit(1)
-		}
-		if event.Output != nil && event.Output.MessageOutput != nil {
-			msg, err := event.Output.MessageOutput.GetMessage()
-			if err == nil && msg != nil {
-				fmt.Println(msg.Content)
+	req := &kernel.Request{
+		Stream:   true,
+		Messages: []*schema.AgenticMessage{schema.UserAgenticMessage(*question)},
+	}
+	err = root.Runtime.Run(ctx, req, func(ev kernel.Event) error {
+		if ev.Type == kernel.EventMessage && ev.Message != nil {
+			for _, block := range ev.Message.ContentBlocks {
+				if block.AssistantGenText != nil {
+					fmt.Print(block.AssistantGenText.Text)
+				}
 			}
 		}
+		if ev.Type == kernel.EventDone {
+			fmt.Println()
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
