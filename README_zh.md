@@ -15,6 +15,8 @@
 
 需要 Go 1.21+；实测于 `eino v0.9.24`、`eino-ext/components/model/openai v0.1.13`、`go-kid/ioc v1.6.4`。
 
+> **v0.2 方向**：eino-ioc 是 Eino agent 外围的插件化装配壳 —— **channel + runtime**，加上可替换的插件缝（session、压缩、observer、模型中间层）。契约与路线图见 [docs/architecture.md](docs/architecture.md)。
+
 ## 安装
 
 ```bash

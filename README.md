@@ -4,6 +4,8 @@
 
 [CloudWeGo Eino](https://github.com/cloudwego/eino) integration helpers for [go-kid/ioc](https://github.com/go-kid/ioc).
 
+> **v0.2 direction**: eino-ioc is the pluginized assembly shell around Eino agents — **channel + runtime** plus replaceable plugin seams (sessions, compaction, observer, model middleware). See [docs/architecture.md](docs/architecture.md) for contracts and the roadmap.
+
 `eino-ioc` does not replace either framework. It is a small set of glue for the places where their abstractions meet:
 
 | Helper | What it does |
