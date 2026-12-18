@@ -34,9 +34,12 @@ type Config struct {
 // injected: the agentic model and all registered tools. Config comes from the
 // "eino.loop" subtree when present.
 type Loop struct {
-	Model  model.AgenticModel `wire:""`
-	Tools  []tool.BaseTool    `wire:",required=false"`
-	Config *Config            `prefix:"eino.loop,required=false"`
+	Model model.AgenticModel `wire:""`
+	Tools []tool.BaseTool    `wire:",required=false"`
+	// Handlers are optional typed ChatModelAgent middlewares, for example the
+	// skill.Component or any other adk.TypedChatModelAgentMiddleware plugin.
+	Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage] `wire:",required=false"`
+	Config   *Config                                                     `prefix:"eino.loop,required=false"`
 }
 
 // Name implements kernel.Loop.
@@ -77,6 +80,9 @@ func (l *Loop) Build(ctx context.Context) (kernel.Runtime, error) {
 		agentCfg.ToolsConfig = adk.ToolsConfig{
 			ToolsNodeConfig: compose.ToolsNodeConfig{Tools: l.Tools},
 		}
+	}
+	if len(l.Handlers) > 0 {
+		agentCfg.Handlers = l.Handlers
 	}
 	ag, err := adk.NewTypedChatModelAgent(ctx, agentCfg)
 	if err != nil {

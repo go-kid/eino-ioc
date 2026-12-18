@@ -17,6 +17,7 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `TokenBudget`, `BudgetModel` | A total-token budget guard, checked before each model call |
 | `NewBudgetPostProcessor` | Convenience: one post-processor + one budget shared by all models |
 | `loop/adkchat.Loop` | The built-in `kernel.Loop` plugin: builds an ADK `TypedChatModelAgent` from the injected AgenticModel, tools and `eino.loop` config (chat, or ReAct with tools) |
+| `skill` | Official Eino skill middleware integration: `skill.DirBackend` scans `<dir>/*/SKILL.md`; `skill.Component` is an injectable typed middleware (backend or `eino.skill.dirs`), wired through `adkchat.Loop.Handlers` |
 | `adkruntime` | Low-level adapter: typed ADK `Runner` (`*schema.AgenticMessage`) → `kernel.Runtime` |
 | `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionEventStore`, `Compactor`, `Observer` |
 | `stream` | Typed consumer layer: `Normalize(kernel.Event)` → `stream.Event` (`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`); `Run` accumulates a `stream.Result` |
@@ -221,7 +222,39 @@ ioc.Run(app.SetComponents(root, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, 
 
 `adkchat.Loop` injects `Model model.AgenticModel`, all registered tools through `[]tool.BaseTool` (optional slice), and optional config from `eino.loop`. It implements `Qualifier()`; with multiple loop plugins select it using the `wire:",qualifier=adk-chat"` field tag. Every registered tool is passed to the ADK agent automatically; combine with ioc `ConditionalComponent` to enable tools by configuration. Run the runtime with `kernel.Request{Messages: []*schema.AgenticMessage{...}}`; a complete compilable example is in `examples/agent`.
 
-`kernel.RuntimePlugin` is the per-run decorator seam (`Wrap(next Runtime) Runtime`); `kernel.Loop` selects/builds the loop. They are separate plugin points.
+`adkchat.Loop` also accepts optional `Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]`; ioc interface-slice injection lets official Eino middleware components (for example `skill.Component`) be attached without touching the loop. `kernel.RuntimePlugin` is the per-run decorator seam (`Wrap(next Runtime) Runtime`); `kernel.Loop` selects/builds the loop. They are separate plugin points.
+
+## Skills (`skill`)
+
+Eino's official `adk/middlewares/skill` middleware injects the Skills System instruction and a skill tool; the tool is backed by Eino's `skill.Backend` interface (`List` / `Get`). eino-ioc wires that middleware as an ioc plugin:
+
+- `skill.DirBackend`: local directory backend. Like Eino's filesystem skill backend it scans only immediate subdirectories of each configured dir and reads `<dir>/<skill>/SKILL.md`; frontmatter is parsed with `yaml` (`name`, `description`, `context`, `agent`, `model`) and the markdown body becomes `Skill.Content`. Multiple dirs are merged; duplicate names, missing names and malformed frontmatter are errors. It implements Eino's `skill.Backend` directly, so it does not require the heavy eino-ext local filesystem backend.
+- `skill.Component`: an ioc component embedding `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]`. After initialization it builds `skill.NewTyped` from the injected `skill.Backend` (highest precedence) or `eino.skill.dirs` (using `DirBackend`). `AgentHub` and `ModelHub` can be injected for `fork` / `fork_with_context` skills; inline skills need neither.
+- `adkchat.Loop.Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` (optional ioc slice) is passed to `TypedChatModelAgentConfig.Handlers`. Register `&skill.Component{}` and it is attached automatically.
+
+```yaml
+eino:
+  skill:
+    dirs: [./skills]           # immediate subdirs, each with SKILL.md
+    skill_tool_name: skill     # optional; Eino default is skill
+```
+
+```go
+// With dirs from config, or inject a skill.Backend component.
+ioc.Run(app.SetComponents(
+	host, &einoioc.ChatModelComponent{}, &adkchat.Loop{}, &skill.Component{},
+), ...)
+```
+
+Custom backends only implement Eino's `skill.Backend` (inject as a component into `skill.Component.Backend`):
+
+```go
+type MyBackend struct{}
+func (MyBackend) List(ctx context.Context) ([]skill.FrontMatter, error) { ... }
+func (MyBackend) Get(ctx context.Context, name string) (skill.Skill, error) { ... }
+```
+
+Skills default to inline mode. For `fork` / `fork_with_context` skills inject `AgentHub` and `ModelHub`. The skill content receives its absolute `BaseDirectory`; add Eino filesystem middleware as another handler if the agent should read supporting files or run scripts.
 
 ## Session loading (`session`)
 
@@ -262,7 +295,8 @@ store, _ := session.NewJSONLStore("./sessions")
 
 - Only the agentic path is supported: `model.AgenticModel`, `*schema.AgenticMessage`, `adk.TypedRunner[*schema.AgenticMessage]`. Legacy `model.BaseChatModel` / `*schema.Message` components are intentionally omitted.
 - `ChatModelComponent` uses the `agenticopenai.NewChatModel` (Chat Completions) adapter and the fixed prefix `eino.chat`. `agenticopenai.NewResponsesModel` is not wired yet.
-- `adkchat.Loop` uses the fixed prefix `eino.loop` and plugin name `adk-chat`. Other loop plugins can be added as new `kernel.Loop` implementations.
+- `adkchat.Loop` uses the fixed prefix `eino.loop` and plugin name `adk-chat`, and accepts optional middleware `Handlers`. Other loop plugins can be added as new `kernel.Loop` implementations.
+- Skills: `skill.DirBackend` scans local directories directly (no eino-ext local filesystem backend dependency); fork modes need `AgentHub` / `ModelHub`; skill supporting files are only accessible if you also attach Eino filesystem middleware.
 - `reasoning_effort` is passed through as an `ExtraFields` top-level field; provider-specific values are not validated.
 - For agentic messages, `TypedMessageVariant.AgenticRole` carries the role; tool calls/results are content blocks, so there is no separate `ToolName` on `kernel.Event`.
 - The budget is a soft cap between calls; it is not a request timeout.
