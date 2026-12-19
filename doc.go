@@ -48,6 +48,12 @@
 // recommended marker and one-shot approval prompts) and supports REPL or
 // one-shot execution. examples/codeviewer wires the full HITL viewer demo.
 //
+// The agent package adds data-driven runtime assembly: Agent Definition is pure
+// config, Factory builds a per-agent kernel.Runtime from it, ToolRegistry scopes
+// tools by name, and Registry/Router provide atomic multi-agent resolution and
+// AgentID routing. agent/ioc is an optional RuntimeHost adapter that only binds
+// eino.agents.definitions and shared dependencies before calling the Factory.
+//
 // The runtime contracts live in package kernel. Messages are
 // *schema.AgenticMessage only: the classic *schema.Message / BaseChatModel
 // path is intentionally unsupported. Agent loops are build-time plugins

@@ -30,7 +30,7 @@ func (s *Questions) Ask(ctx context.Context, request *QuestionRequest) (*Questio
 	if strings.TrimSpace(req.ID) == "" {
 		req.ID = uuid.NewString()
 	}
-	fillIdentity(ctx, &req.SessionID, &req.RunID)
+	fillIdentity(ctx, &req.SessionID, &req.RunID, &req.AgentID)
 
 	emitAudit(ctx, s.auditors(), questionAudit(AuditQuestionAsked, &req))
 	answerFailed := func(err error) (*QuestionAnswer, error) {
@@ -122,7 +122,7 @@ func (s *Approvals) Request(ctx context.Context, request *ApprovalRequest) Appro
 	if strings.TrimSpace(req.ID) == "" {
 		req.ID = uuid.NewString()
 	}
-	fillIdentity(ctx, &req.SessionID, &req.RunID)
+	fillIdentity(ctx, &req.SessionID, &req.RunID, &req.AgentID)
 	if req.Policy == "" {
 		req.Policy = PolicyAsk
 	}
@@ -205,7 +205,7 @@ func callApprovalAnswerer(ctx context.Context, answerer ApprovalAnswerer, req *A
 	return answerer.DecideApproval(ctx, req)
 }
 
-func fillIdentity(ctx context.Context, sessionID, runID *string) {
+func fillIdentity(ctx context.Context, sessionID, runID, agentID *string) {
 	info, ok := kernel.RunInfoFromContext(ctx)
 	if !ok {
 		return
@@ -216,6 +216,9 @@ func fillIdentity(ctx context.Context, sessionID, runID *string) {
 	if strings.TrimSpace(*runID) == "" {
 		*runID = info.RequestID
 	}
+	if strings.TrimSpace(*agentID) == "" {
+		*agentID = info.AgentID
+	}
 }
 
 func questionAudit(kind AuditKind, req *QuestionRequest) AuditRecord {
@@ -224,6 +227,7 @@ func questionAudit(kind AuditKind, req *QuestionRequest) AuditRecord {
 		RequestID: req.ID,
 		SessionID: req.SessionID,
 		RunID:     req.RunID,
+		AgentID:   req.AgentID,
 		Questions: append([]Question(nil), req.Questions...),
 	}
 }
@@ -234,6 +238,7 @@ func approvalAudit(kind AuditKind, req *ApprovalRequest) AuditRecord {
 		RequestID: req.ID,
 		SessionID: req.SessionID,
 		RunID:     req.RunID,
+		AgentID:   req.AgentID,
 		ToolName:  req.ToolName,
 		CallID:    req.CallID,
 		Reason:    req.Reason,

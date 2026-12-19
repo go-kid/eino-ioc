@@ -288,7 +288,7 @@ No Eino checkpoint/interrupt resume is involved yet.
 - **Audit/correlation** — services emit `question.asked`/`question.answered` and
   `approval.asked`/`approval.decided` records to `hitl.Auditor`s. Approval
   asked/decided pairs share a `RequestID`; records carry `SessionID`, `RunID`,
-  tool/call/reason/arguments and outcome. `adkruntime` attaches
+  `AgentID`, tool/call/reason/arguments and outcome. `adkruntime` attaches
   `kernel.RunInfo{RequestID, SessionID}` from `kernel.Request` so services fill
   identity automatically. Approval grants are never derived from
   `ask_user_question` answers; the middleware is the only authorization path.
@@ -302,13 +302,71 @@ do not survive process restart. A durable/timed-pending phase would add Eino
 `CheckPointStore`, which requires a new `kernel.ResumableRuntime`/interrupt event
 and coordination with `session.Plugin`; HITL request/outcome types can be reused.
 
+## Runtime agent assembly: Definition -> Factory -> Registry/Router
+
+The ioc graph is a startup-time single-agent path. SaaS/multi-tenant use needs
+agents as data and multiple isolated runtimes. The assembly is layered so each
+consumer chooses how much it wants:
+
+```text
+Definition (pure data, leaf package, no ioc imports)
+        |
+        v
+Factory (pure Go builders + shared dependencies) --> kernel.Runtime
+        ^                                  |
+        |                                  v
+ioc adapter / DB loader            Registry (agentID@version) -> Router (kernel.Runtime)
+                                                   ^
+                                                   |
+                                                Channel (unchanged)
+```
+
+- `Definition` is JSON/YAML-friendly data: `ID`, optional `Version`, `Name`,
+  `Description`, `Model *einoioc.ChatConfig`, `Instruction`, `MaxIterations`,
+  `EnableStreaming`, `InternalTools`, ordered `Tools` allow-list, `ContextWindow`,
+  `Prompt` (static/dynamic), `Skills`, `Compact`, `AskUser` bool, `Approval`,
+  `Session` bool. No live objects/secrets.
+- `Factory` has no ioc or YAML dependency. Explicit dependencies: `Tools`
+  (`*agent.ToolRegistry`), `SessionStore`, `Observers`, `Questions`, `Approvals`,
+  `CompactAuditors`, optional `ModelBuilder`. Build order: model -> resolve
+  only named tools -> per-agent middleware in fixed order static prompt -> skill
+  -> dynamic prompt -> compact -> askuser -> approval -> adkchat.Loop.Build ->
+  optional session/observer plugins. A shared context meter is built per runtime
+  from `ContextWindow` when dynamic prompt/compact is used.
+- `ToolRegistry` registers by `Info().Name`; duplicate/unknown names error.
+  This is the per-agent tool scoping boundary replacing ioc's global tool slice.
+- `Registry` is in-memory. `Load(ctx, defs)` builds all runtimes before an atomic
+  swap; failed loads keep the previous snapshot; in-flight runs keep their old
+  runtime. Keys are `id` or `id@version`; `Resolve` latest, `ResolveVersion`
+  exact. `IDs`, `Single` are helpers.
+- `Router` implements `kernel.Runtime`. It resolves `Request.AgentID`; with
+  exactly one registered agent an empty AgentID falls back to it. It sets
+  `child.AgentID` and scopes SessionID to `agentID/sessionID` so agents can share
+  one session store. `kernel.Request`/`RunInfo` add `AgentID`; HITL requests/audit
+  records fill it from RunInfo. Channels do not change: multi-agent channels
+  receive `Registry.Router()` as their Runtime.
+- `agent/ioc.RuntimeHost` is the optional IOC adapter: `Config` binds
+  `eino.agents.definitions`; fields collect shared `[]tool.BaseTool`,
+  `SessionStore`, `Observers`, `Questions`, `Approvals`, `CompactAuditors`;
+  `AfterPropertiesSet` creates the Factory/Registry, loads definitions and
+  exposes `Registry` + `Runtime` (Router). It never builds models/middleware
+  itself. For DB-driven runtime creation, business code calls `Factory`/
+  `Registry` directly (or constructs `RuntimeHost` with a DB-loaded Config); ioc
+  is optional.
+
+The existing codeviewer example still uses direct ioc loop wiring (legacy
+static path) and remains compatible. Not covered yet: custom middleware handler
+specs beyond the built-ins, per-agent custom skill backends, subagent/DeepAgent
+collaboration, distributed registry/cache, and persistent definition storage.
+Registry/Router only handles multiple independent agents.
+
 ## What is implemented (v0.2 scaffold)
 
 The generic `effect`, `events` and `assembly` packages were promoted into go-kid/ioc and removed from this module. Import them from `github.com/go-kid/ioc/ext/...`; ioc is pinned to `v1.6.5-0.20261218161138-bff29b77312b`. Their tests now live in the ioc repository.
 
 | Package | Contents |
 |---|---|
-| `kernel` | `Request`, `Event` (with `StreamID` / `Internal`), `RunInfo` context helper (`WithRunInfo` / `RunInfoFromContext`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
+| `kernel` | `Request` (incl. optional `AgentID`), `Event` (with `StreamID` / `Internal`), `RunInfo` context helper (`RequestID`/`SessionID`/`AgentID`), `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `Chain`, `SessionEventStore`, `Compactor`, `Observer` |
 | `adkruntime` | typed ADK adapter: `New(ctx, &Config{Agent adk.TypedAgent[*schema.AgenticMessage], EnableStreaming, InternalTools})`; injects `kernel.RunInfo{RequestID, SessionID}` into the run context; `FromRunner(*adk.TypedRunner[*schema.AgenticMessage])`, `Run` mapping typed `AgentEvent` → `kernel.Event`, marking tool call/result events for `InternalTools` as `Event.Internal`; tests with a real typed `adk.NewTypedChatModelAgent` + stub AgenticModel |
 | `loop/adkchat` | built-in `kernel.Loop` plugin: `Loop{Model model.AgenticModel, Tools []tool.BaseTool, Handlers []adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage], Config *Config}` with config prefix `eino.loop` (`internal_tools` defaults to `[compact_context]`); `Build` creates a typed ChatModelAgent (chat or ReAct) and returns an `adkruntime.Runtime`; `PluginName = "adk-chat"` |
 | `skill` | Eino official skill middleware integration: `DirBackend` scans local `<dir>/*/SKILL.md`; `RemoteBackend` adapts an HTTP central prompt repository (JSON list/get, headers/auth, `ListPath`/`GetPath`); `Component` implements typed `adk.TypedChatModelAgentMiddleware[*schema.AgenticMessage]` using an injected `skill.Backend` or `eino.skill.dirs`; optional `AgentHub` / `ModelHub`; `NewTyped` remains Eino's implementation |
@@ -322,6 +380,8 @@ The generic `effect`, `events` and `assembly` packages were promoted into go-kid
 | `callback` | callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone}) (*stream.Result, error)`; nil handlers skipped; handler errors stop the run |
 | `channel/cli` | reusable terminal channel: `Run` REPL / `RunOnce`, event rendering (`[assistant]`, `[tool]`, `[tool result]`, optional reasoning/usage), implements `hitl.Responder` (numbered questions with `(recommended)`, approval `y/N` one-shot); tested against question/approval flows |
 | `examples/codeviewer` | runnable HITL CLI demo: MiniMax agentic model + `list_files`/`read_file` workspace tools + askuser/recommended + per-read approval + session JSONL + CLI channel; sample repo and live transcripts live under `examples/codeviewer` |
+| `agent` | data-driven runtime assembly: pure `Definition` (model + instruction + ordered tools allow-list + prompt/skills/compact/askuser/approval/session specs + context window); `Factory` (no ioc/YAML; models via `ChatConfig.NewChatModel`/`ModelBuilder`, per-agent middleware, loop, session/observer plugins); `ToolRegistry`; atomic versioned `Registry`; `Router` implementing `kernel.Runtime` (`Request.AgentID`, single-agent fallback, `agentID/sessionID` scoping) |
+| `agent/ioc` | optional `RuntimeHost` adapter: binds `eino.agents.definitions` + shared tool/store/HITL/observer components, calls `agent.Registry.Load`, exposes Registry and a Router as Runtime; contains no construction logic |
 | `observer` | `observer.Plugin` implements `kernel.RuntimePlugin`; calls `kernel.Observer` hooks at OnRunStart / OnEvent / OnRunEnd; read-only tap |
 | `session` | `SessionEventStore` contract implementation: `JSONLStore` (append-only JSONL file plugin), `InMemoryStore`, `SelectEvents`, `ReplayMessages`, `LoadMessages`, `Plugin` (load history → optional `Compactor` → run → append input/output events; streaming chunks aggregated via `Event.StreamID` + `schema.ConcatAgenticMessages`; `ReplaceHistory(ctx, messages)` lets in-loop middleware (compact) persist a `messages_replaced` event and discards pre-replacement outputs) |
 | `ioc/ext/effect` (promoted to ioc) | Cordis-style reversible scope: `Add`/`AddE` return an idempotent disposer; `Close`/`CloseWithContext` run cleanups LIFO. Embed `*effect.Scope` and ioc closes it with the app. |
@@ -340,8 +400,10 @@ snapshots, compact 70/90 thresholds, total handoff/user-transcript state
 replacement, session persistence, auditor reports and Internal event filtering;
 HITL recommendation/validation, answerer precedence, fail-closed approval
 outcomes, side-effect prevention, all four tool-wrapper forms, audit pairs, CLI
-channel question/approval flows and REPL exit; effect/events/assembly cases live
-in the ioc repo.
+channel question/approval flows and REPL exit, agent Definition/Factory/Registry/
+Router per-agent isolation, session scoping, askuser+approval wiring through the
+factory, tool registry, ioc RuntimeHost definitions; effect/events/assembly cases
+live in the ioc repo.
 
 ## Non-goals for now
 
@@ -349,7 +411,7 @@ in the ioc repo.
   checkpointing: that is Eino/eino-ext.
 - No concrete HTTP/SSE/WeChat/DingTalk channel yet; the terminal channel lives in
   `channel/cli`, and the channel contract is ready for those separate packages/plugins.
-- No provider-exact tokenizer or observer sink yet; session has built-in in-memory and single-process file stores only (no database / multi-process backend). Compaction is implemented inside the ReAct loop (`compact`), not as an out-of-band summarization service. HITL is blocking and in-process: no durable pending interaction or Eino interrupt/resume path yet.
+- No provider-exact tokenizer or observer sink yet; session has built-in in-memory and single-process file stores only (no database / multi-process backend). Compaction is implemented inside the ReAct loop (`compact`), not as an out-of-band summarization service. HITL is blocking and in-process: no durable pending interaction or Eino interrupt/resume path yet. The agent layer covers built-in middleware only; custom handler specs, subagent/DeepAgent collaboration and distributed registry/definition storage are future work.
 - No classic `*schema.Message` / `model.BaseChatModel` compatibility; the model path is agentic-only.
 
 ## v0.2 roadmap (remaining)
@@ -361,11 +423,12 @@ in the ioc repo.
    and in-loop threshold compaction already live in `session` / `compact`.
 3. HITL transport: HTTP/SSE interaction frames + answer endpoints (CLI responder already lives in `channel/cli`), then durable pending questions and Eino interrupt/resume if needed.
 4. Observer sinks: `slog` + OpenTelemetry-compatible spans (the `observer.Plugin` wiring exists).
-5. Channel adapters for WeChat Work / DingTalk.
-6. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
+5. Multi-agent collaboration: AgentTool/DeepAgent wrappers, custom HandlerSpec registry, distributed registry/definition storage.
+6. Channel adapters for WeChat Work / DingTalk.
+7. Channel lifecycle: start/stop as ioc `ApplicationRunnerWithContext` /
    `CloserComponentWithContext` components.
 
-Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), the HTTP `skill.RemoteBackend`, plus `contextmeter`, stable/dynamic prompt plugins, the in-loop `compact` plugin with audit and internal-event filtering, and blocking HITL (`hitl`, `askuser`, `approval`).
+Done in this pass: agentic-only model layer (`model.AgenticModel` / `*schema.AgenticMessage`, eino-ext `agenticopenai`), typed ADK runner, loop plugin seam `kernel.Loop` + built-in `loop/adkchat`, typed `stream` layer, `callback` facade, `observer.Plugin` hook wiring, Eino 0.10-alpha-shaped session loading (`session` package), built-in skill middleware wiring (`skill` package + `adkchat.Loop.Handlers`), the HTTP `skill.RemoteBackend`, plus `contextmeter`, stable/dynamic prompt plugins, the in-loop `compact` plugin with audit and internal-event filtering, blocking HITL (`hitl`, `askuser`, `approval`), and the runtime agent layer (`agent` Definition/Factory/ToolRegistry/Registry/Router + `agent/ioc` adapter).
 
 Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/ioc/ext/...`.
 
@@ -389,6 +452,10 @@ Promoted to ioc: `effect`, `events`, `assembly` now live in `github.com/go-kid/i
   tool call; persistence goes through `session.ReplaceHistory` so old events stay
   append-only. Internal framework tools must be listed in `internal_tools` so
   `Event.Internal` hides them from default renderers.
+- The agent Factory is the only construction recipe; ioc only binds parameters and
+  calls it. Definition stays pure data; Channel only knows `kernel.Runtime`.
+- Multi-agent independent routing uses `Registry` + `Router`; session keys are
+  scoped `agentID/sessionID`, and `Request.AgentID`/`RunInfo.AgentID` carry identity.
 - HITL keeps two separate seams: `ask_user_question` gathers information and is
   never permission; forced tool approval lives in `approval` middleware and only
   `allowed-once` runs the tool body. Approvals fail closed and grants are one-shot.

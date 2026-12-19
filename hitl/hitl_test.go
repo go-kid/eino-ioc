@@ -53,7 +53,7 @@ func questionRequestForTest() *hitl.QuestionRequest {
 }
 
 func TestQuestionsAskUsesContextAnswererAndAudits(t *testing.T) {
-	ctx := kernel.WithRunInfo(context.Background(), kernel.RunInfo{RequestID: "run-1", SessionID: "sess-1"})
+	ctx := kernel.WithRunInfo(context.Background(), kernel.RunInfo{RequestID: "run-1", SessionID: "sess-1", AgentID: "agent-q"})
 	var gotReq *hitl.QuestionRequest
 	ctx = hitl.WithQuestionAnswerer(ctx, questionAnswererFunc(func(_ context.Context, req *hitl.QuestionRequest) (*hitl.QuestionAnswer, error) {
 		gotReq = req
@@ -75,7 +75,7 @@ func TestQuestionsAskUsesContextAnswererAndAudits(t *testing.T) {
 	if fallbackCalled {
 		t.Fatal("context answerer should take precedence")
 	}
-	if gotReq == nil || gotReq.ID == "" || gotReq.SessionID != "sess-1" || gotReq.RunID != "run-1" {
+	if gotReq == nil || gotReq.ID == "" || gotReq.SessionID != "sess-1" || gotReq.RunID != "run-1" || gotReq.AgentID != "agent-q" {
 		t.Fatalf("answerer request = %+v", gotReq)
 	}
 	if len(gotReq.Questions) != 1 || len(gotReq.Questions[0].Options) != 2 || !gotReq.Questions[0].Options[0].Recommended {
@@ -88,7 +88,7 @@ func TestQuestionsAskUsesContextAnswererAndAudits(t *testing.T) {
 	if len(records) != 2 || records[0].Kind != hitl.AuditQuestionAsked || records[1].Kind != hitl.AuditQuestionAnswered {
 		t.Fatalf("audit records = %+v", records)
 	}
-	if records[0].RequestID != gotReq.ID || records[1].RequestID != gotReq.ID || records[0].SessionID != "sess-1" || records[1].RunID != "run-1" {
+	if records[0].RequestID != gotReq.ID || records[1].RequestID != gotReq.ID || records[0].SessionID != "sess-1" || records[1].RunID != "run-1" || records[0].AgentID != "agent-q" {
 		t.Fatalf("audit identity mismatch: %+v", records)
 	}
 	if records[1].Answer == nil || records[1].Answer.Answers[0].Selected[0] != "Go" || records[1].Timestamp.IsZero() {
@@ -145,7 +145,7 @@ func TestApprovalsOutcomesAndAuditPair(t *testing.T) {
 	outcomes := []hitl.ApprovalOutcome{hitl.AllowedOnce, hitl.Rejected, hitl.Cancelled, hitl.Unavailable}
 	for _, want := range outcomes {
 		t.Run(string(want), func(t *testing.T) {
-			ctx := kernel.WithRunInfo(context.Background(), kernel.RunInfo{RequestID: "run-a", SessionID: "sess-a"})
+			ctx := kernel.WithRunInfo(context.Background(), kernel.RunInfo{RequestID: "run-a", SessionID: "sess-a", AgentID: "agent-a"})
 			var gotReq *hitl.ApprovalRequest
 			ctx = hitl.WithApprovalAnswerer(ctx, approvalAnswererFunc(func(_ context.Context, req *hitl.ApprovalRequest) (hitl.ApprovalOutcome, error) {
 				gotReq = req
@@ -158,14 +158,14 @@ func TestApprovalsOutcomesAndAuditPair(t *testing.T) {
 			if got != want {
 				t.Fatalf("outcome = %q, want %q", got, want)
 			}
-			if gotReq == nil || gotReq.ID == "" || gotReq.SessionID != "sess-a" || gotReq.RunID != "run-a" || gotReq.ToolName != "delete_file" || gotReq.CallID != "call-1" {
+			if gotReq == nil || gotReq.ID == "" || gotReq.SessionID != "sess-a" || gotReq.RunID != "run-a" || gotReq.AgentID != "agent-a" || gotReq.ToolName != "delete_file" || gotReq.CallID != "call-1" {
 				t.Fatalf("answerer request = %+v", gotReq)
 			}
 			records := auditor.snapshot()
 			if len(records) != 2 || records[0].Kind != hitl.AuditApprovalAsked || records[1].Kind != hitl.AuditApprovalDecided || records[0].RequestID != records[1].RequestID || records[0].RequestID != gotReq.ID {
 				t.Fatalf("audit records = %+v", records)
 			}
-			if records[1].Outcome != want || records[0].ToolName != "delete_file" || records[0].CallID != "call-1" || records[0].Reason != "dangerous" || !strings.Contains(string(records[0].Arguments), `"path"`) {
+			if records[1].Outcome != want || records[0].ToolName != "delete_file" || records[0].CallID != "call-1" || records[0].AgentID != "agent-a" || records[0].Reason != "dangerous" || !strings.Contains(string(records[0].Arguments), `"path"`) {
 				t.Fatalf("audit content = %+v", records)
 			}
 		})

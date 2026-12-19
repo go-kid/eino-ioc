@@ -72,7 +72,7 @@ func (r *Runtime) Run(ctx context.Context, req *kernel.Request, emit kernel.Emit
 		return errors.New("adkruntime: nil emit")
 	}
 
-	ctx = kernel.WithRunInfo(ctx, kernel.RunInfo{RequestID: req.ID, SessionID: req.SessionID})
+	ctx = kernel.WithRunInfo(ctx, kernel.RunInfo{RequestID: req.ID, SessionID: req.SessionID, AgentID: req.AgentID})
 	iter := r.runner.Run(ctx, req.Messages)
 	var lastUsage *schema.TokenUsage
 	streamSeq := 0

@@ -21,6 +21,8 @@
 | `adkruntime` | 底层适配器：typed ADK `Runner`（`*schema.AgenticMessage`）→ `kernel.Runtime` |
 | `kernel` | 契约：`Request`、`Event`、`Runtime`、`Loop`、`Channel`、`RuntimePlugin`、`SessionEventStore`、`Compactor`、`Observer` |
 | `channel/cli` | 可复用终端 channel：交互式 REPL 与单轮 `RunOnce`；渲染 assistant/tool 事件；实现 `hitl.Responder`（编号问题 + `(recommended)` 标记，审批 `y/N` 一次性授权） |
+| `agent` | 运行时 agent 装配层：纯数据 `Definition`；`Factory`（纯 Go，无 ioc/YAML）按 agent 构建独立 `kernel.Runtime`；`ToolRegistry` 工具白名单；原子 `Registry`（`ID@Version`）与 `Router`（实现 `kernel.Runtime`，按 `Request.AgentID` 路由，`agent/session` 会话隔离） |
+| `agent/ioc` | 可选 ioc 适配器 `RuntimeHost`：绑定 `eino.agents.definitions` 与共享工具/store/HITL/observer 组件，调用 `agent.Registry`/`Factory`，暴露 Router；自身不包含构造逻辑 |
 | `stream` | 类型化消费层：`Normalize(kernel.Event)` → `stream.Event`（`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`）；`Run` 累积 `stream.Result` |
 | `callback` | 回调薄封装：`callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` —— `kernel.RuntimePlugin`，每次 Run 调用 `kernel.Observer` 的 `OnRunStart` / `OnEvent` / `OnRunEnd` |
@@ -285,6 +287,66 @@ eino:
 
 限制：阻塞等待会占用 run goroutine/连接；暂不支持跨进程重启的 pending interaction，也没有 timed `pending` 模式。这些需要 Eino interrupt/resume 或 pending projection 层。
 
+## 运行时 agent：Definition → Factory → Registry/Router
+
+ioc 路径适合“启动期配置一个 agent”；SaaS 场景则需要从数据按租户创建 agent，并在同一进程里管理多个 agent。`agent` 层把这些关注点分开：
+
+```text
+Definition（纯数据）  →  Factory（纯 Go + 共享依赖）  →  kernel.Runtime
+        ↑                         ↑
+        |                         |
+  ioc 适配器 / DB loader    ToolRegistry / ModelBuilder / store / HITL 服务
+
+可选：Registry（agentID@version）→ Router（实现 kernel.Runtime）→ 各 agent runtime
+channel：不变，仍然只面对 kernel.Runtime
+```
+
+- `agent.Definition` 是纯 JSON/YAML 友好数据：`id`、`version`、`name`、`description`、`model`（沿用 `eino.chat` 的 `ChatConfig` 结构）、`instruction`、`max_iterations`、`enable_streaming`、`internal_tools`、`tools`（ToolRegistry 名称白名单）、`context_window`、`prompt`、`skills`、`compact`、`ask_user`、`approval`、`session`。不包含活对象和明文 secret（从 DB 构建时用你的 secret 注入/引用机制）。
+- `agent.Factory` 是唯一的构造 recipe。不依赖 ioc/YAML；依赖显式字段：`Tools`、`SessionStore`、`Observers`、`Questions`、`Approvals`、`CompactAuditors`、可选 `ModelBuilder`。它用 `ChatConfig.NewChatModel`（或 `ModelBuilder`）建模型，按名字只解析该 agent 的工具，按固定顺序构造 per-agent middleware：**static prompt → skill → dynamic prompt → compact → askuser → approval**，然后 `adkchat.Loop.Build`，按需包 `session.Plugin` / `observer.Plugin`。上下文窗口与审批规则都是每个 runtime 独立的，而非全局。
+- `agent.ToolRegistry` 按 `Info().Name` 注册工具，未知/重名会报错。`agent.Registry.Load(ctx, defs)` 先在内存中构建完整新快照，再原子替换；构建失败时旧快照保持可用。版本键为 `id@version`，`Resolve` 取最新，`ResolveVersion` 取指定版本。
+- `agent.Router` 实现 `kernel.Runtime`：按 `kernel.Request.AgentID` 查 Registry 并转发；如果只有一个 agent，允许 `AgentID` 为空以兼容单 agent。它把会话键命名为 `agentID/sessionID`，因此多个 agent 可安全共享一个 session store。`kernel.Request` / `RunInfo` 新增 `AgentID`，HITL 审计记录也会带上。多 agent channel 无需修改：把 runtime 指向 `Registry.Router()` 即可。
+
+DB 驱动用法（不经过 ioc/YAML）：
+
+```go
+tools, _ := agent.NewToolRegistry(allTools...)
+factory := &agent.Factory{Tools: tools, SessionStore: store, Questions: questions, Approvals: approvals}
+registry := agent.NewRegistry(factory)
+if err := registry.Load(ctx, definitionsFromDB); err != nil { ... } // []*agent.Definition，可带 agentID/version
+router := registry.Router() // kernel.Runtime
+_ = router.Run(ctx, &kernel.Request{AgentID: "support", SessionID: "s-1", Messages: msgs}, emit)
+```
+
+ioc 适配器（YAML/DB 配置 → RuntimeHost → Factory）：注册 `&agentioc.RuntimeHost{}`，并按需注册共享工具组件、`kernel.SessionEventStore`、`&hitl.Questions{}`、`&hitl.Approvals{}`：
+
+```yaml
+eino:
+  agents:
+    definitions:
+      - id: support
+        version: "1"
+        instruction: You are a concise support agent.
+        tools: [search, read_file]
+        ask_user: true
+        session: true
+        context_window: 300000
+        model:
+          base_url: https://api.minimaxi.com/v1
+          api_key: ${MINIMAX_API_KEY}
+          model: MiniMax-M4
+          reasoning_effort: low
+        prompt:
+          static: { text: Follow the support handbook. }
+        compact: { soft_threshold: 70, hard_threshold: 90 }
+        approval:
+          policy: ask
+          tools: [read_file]
+```
+
+`RuntimeHost.AfterPropertiesSet` 只负责绑定参数和共享依赖，然后调用 `agent.Registry.Load`；`RuntimeHost.Runtime` 是 Router。channel 无需改动。单 agent 的 RuntimeHost 可以不传 `Request.AgentID`；多个 definition 时必须指定。
+
+多 agent 协作（Eino `AgentTool`/DeepAgent）是另一个未来能力；`Registry/Router` 解决的是多个独立 agent 的路由与隔离。`Definition` 当前覆盖内置 middleware；自定义 middleware 顺序/钩子仍需 Go 代码通过 primitive/Factory 扩展。现有 codeviewer demo 仍走旧的 ioc 直接装配 loop 路径，保持兼容；DB 驱动/多 agent 推荐走新路径。
+
 ## Session 加载（`session`）
 
 Session 加载参考 Eino ADK 尚未发布的 0.10 session 契约（查看 `v0.10.0-alpha.35`）：append-only typed event log + replay。eino-ioc 实现当前消息历史所需的最小子集：
@@ -338,6 +400,7 @@ store, _ := session.NewJSONLStore("./sessions")
 - 上下文用量是估算值（默认 `JSON 字节 / 4`），不是 provider tokenizer；动态提示/压缩阈值可能偶尔提前或滞后触发。硬阈值流程依赖模型遵循 `compact_context(handoff)` 的强制指令。
 - `compact_context` 默认通过 `eino.loop.internal_tools` 隐藏；如果修改 `eino.compact.tool_name`，记得把新名字加进 `internal_tools`，否则内部 tool 事件不会隐藏。
 - HITL 是阻塞式、进程内的，不跨重启持久化；审批不能用 `ask_user_question` 代替，`approval` middleware 是唯一的授权路径。
+- `agent.Definition` 只覆盖内置 middleware；自定义 middleware/subagent 编排仍需 Go 代码。`Registry` 是进程内实现（无分布式注册中心/缓存）；`RuntimeHost` 当前在启动时加载 definitions；DB 刷新可直接在业务代码里调用 `Registry.Load`。
 - `session.JSONLStore` 仅限单进程（没有跨进程锁/文件锁）；崩溃可能留下不完整的尾行，`LoadEvents` 会带行号报告损坏行，便于检查/截断。session 插件目前只实现 message / messages_replaced 事件，不包含上游的 rollback、branching 等事件类型。
 - 中间层只做初始化后的包装；不要用它改变 `model.AgenticModel` 接口。
 

@@ -12,7 +12,10 @@ import (
 // Messages use Eino's AgenticMessage representation; eino-ioc only supports
 // the AgenticModel message path.
 type Request struct {
-	ID        string
+	ID string
+	// AgentID selects an agent when a Router/multi-agent runtime is used.
+	// It is optional for single-agent runtimes.
+	AgentID   string
 	SessionID string
 	Messages  []*schema.AgenticMessage
 	Stream    bool
@@ -25,6 +28,7 @@ type Request struct {
 type RunInfo struct {
 	RequestID string
 	SessionID string
+	AgentID   string
 }
 
 type runInfoKey struct{}

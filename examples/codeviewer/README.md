@@ -104,6 +104,7 @@ go run ./examples/codeviewer `
 - `read_file` 每次都必须审批；`list_files`、`ask_user_question` 不需要审批。
 - 示例未启用 `compact`/dynamic prompt；它们可作为额外 middleware 注册到 `adkchat.Loop`。
 - 真实模型调用不进入 CI；`go test ./...` 只跑无密钥的单元/集成测试。
+- 本 demo 仍走 ioc 直接装配 `adkchat.Loop` 的静态路径；从 DB 动态创建 agent / 多 agent 路由的新 `agent` 层见根 [README](../../README.md#runtime-agents-definition---factory---registryrouter)。
 
 ## 相关实现
 

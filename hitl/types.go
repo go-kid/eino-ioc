@@ -57,6 +57,7 @@ type QuestionRequest struct {
 	ID        string
 	SessionID string
 	RunID     string
+	AgentID   string
 	Questions []Question
 }
 
@@ -168,6 +169,7 @@ type ApprovalRequest struct {
 	ID        string
 	SessionID string
 	RunID     string
+	AgentID   string
 	ToolName  string
 	CallID    string
 	Reason    string
@@ -249,6 +251,7 @@ type AuditRecord struct {
 	RequestID string
 	SessionID string
 	RunID     string
+	AgentID   string
 	ToolName  string
 	CallID    string
 	Reason    string

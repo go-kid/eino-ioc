@@ -21,6 +21,8 @@ This scaffold now uses Eino agentic messages only: `model.AgenticModel` / `*sche
 | `adkruntime` | Low-level adapter: typed ADK `Runner` (`*schema.AgenticMessage`) → `kernel.Runtime` |
 | `kernel` | Contracts: `Request`, `Event`, `Runtime`, `Loop`, `Channel`, `RuntimePlugin`, `SessionEventStore`, `Compactor`, `Observer` |
 | `channel/cli` | Reusable terminal channel: interactive REPL and one-shot `RunOnce`; renders assistant/tool events; implements `hitl.Responder` with numbered questions + `(recommended)` marker and one-shot approval `y/N` prompts |
+| `agent` | Runtime agent assembly layer: pure-data `Definition`; `Factory` (pure Go, no ioc/YAML) building a per-agent `kernel.Runtime`; `ToolRegistry` allow-list; atomic `Registry` (`ID@Version`) and `Router` (`kernel.Runtime`, `Request.AgentID` routing, `agent/session` scoping) |
+| `agent/ioc` | Optional ioc adapter `RuntimeHost`: binds `eino.agents.definitions` and shared tools/store/HITL/observer components, calls `agent.Registry`/`Factory`, exposes a Router; no construction logic of its own |
 | `stream` | Typed consumer layer: `Normalize(kernel.Event)` → `stream.Event` (`KindText` / `KindReasoning` / `KindToolCall` / `KindToolResult` / `KindDone`); `Run` accumulates a `stream.Result` |
 | `callback` | Thin callback facade: `callback.Run(ctx, rt, req, callback.Handlers{OnStart, OnStreamingText, OnReasoning, OnToolCall, OnToolResult, OnDone})` |
 | `observer` | `observer.Plugin` — a `kernel.RuntimePlugin` that invokes `kernel.Observer` (`OnRunStart` / `OnEvent` / `OnRunEnd`) around each Run |
@@ -348,6 +350,66 @@ Register the services and plugins: `&hitl.Questions{}`, `&hitl.Approvals{}`, `&a
 
 Limitations: blocking waits keep the run goroutine/connection open; there is no durable pending interaction across process restarts and no timed `pending` mode yet. Those need the Eino interrupt/resume or a pending-projection layer.
 
+## Runtime agents: Definition -> Factory -> Registry/Router
+
+The ioc path is convenient for one startup-time agent, but SaaS runtimes need per-tenant agents created from data and multiple agents in one process. The `agent` layer keeps those concerns separate:
+
+```text
+Definition (pure data)  ->  Factory (pure Go + shared deps)  ->  kernel.Runtime
+        ^                         ^
+        |                         |
+  ioc adapter / DB loader    ToolRegistry / ModelBuilder / stores / HITL services
+
+optional: Registry (agentID@version) -> Router (implements kernel.Runtime) -> agent runtimes
+channel: unchanged; it still only talks to kernel.Runtime
+```
+
+- `agent.Definition` is plain JSON/YAML-friendly data: `id`, `version`, `name`, `description`, `model` (the existing `eino.chat` `ChatConfig` shape), `instruction`, `max_iterations`, `enable_streaming`, `internal_tools`, `tools` (allow-list of registry names), `context_window`, `prompt`, `skills`, `compact`, `ask_user`, `approval`, `session`. It carries no live objects and no plaintext secrets (use your secret injection/ref mechanism when building config).
+- `agent.Factory` is the single construction recipe. It has no ioc/YAML dependency; dependencies are explicit fields (`Tools`, `SessionStore`, `Observers`, `Questions`, `Approvals`, `CompactAuditors`, optional `ModelBuilder`). It builds the model via `ChatConfig.NewChatModel` (or `ModelBuilder`), resolves only the agent's named tools, instantiates per-agent middleware in fixed order **static prompt -> skill -> dynamic prompt -> compact -> askuser -> approval**, builds `adkchat.Loop`, and optionally wraps `session.Plugin` / `observer.Plugin`. Context windows and approval rules are per runtime, not global.
+- `agent.ToolRegistry` registers tools by `Info().Name`; unknown/duplicate names are errors. `agent.Registry.Load(ctx, defs)` builds a complete new snapshot before atomically swapping; a failed load leaves the previous snapshot active. Versions are keyed `id@version`; `Resolve` returns the latest, `ResolveVersion` a specific one.
+- `agent.Router` implements `kernel.Runtime`. It resolves `kernel.Request.AgentID` against the registry and forwards the request; if there is exactly one agent, an empty `AgentID` is allowed for single-agent compatibility. It namespaces the session key as `agentID/sessionID` so agents can share one session store safely. `kernel.Request`/`RunInfo` now carry `AgentID`, and HITL audit records include it. A multi-agent channel therefore needs no change: point it at `Registry.Router()` instead of one agent runtime.
+
+DB-driven usage (no ioc, no YAML):
+
+```go
+tools, _ := agent.NewToolRegistry(allTools...)
+factory := &agent.Factory{Tools: tools, SessionStore: store, Questions: questions, Approvals: approvals}
+registry := agent.NewRegistry(factory)
+if err := registry.Load(ctx, definitionsFromDB); err != nil { ... } // []*agent.Definition, can include agentID/version
+router := registry.Router() // kernel.Runtime
+_ = router.Run(ctx, &kernel.Request{AgentID: "support", SessionID: "s-1", Messages: msgs}, emit)
+```
+
+ioc adapter (YAML/DB config -> RuntimeHost -> Factory): register `&agentioc.RuntimeHost{}` plus shared tool components, a `kernel.SessionEventStore`, `&hitl.Questions{}`, `&hitl.Approvals{}` as needed:
+
+```yaml
+eino:
+  agents:
+    definitions:
+      - id: support
+        version: "1"
+        instruction: You are a concise support agent.
+        tools: [search, read_file]
+        ask_user: true
+        session: true
+        context_window: 300000
+        model:
+          base_url: https://api.minimaxi.com/v1
+          api_key: ${MINIMAX_API_KEY}
+          model: MiniMax-M4
+          reasoning_effort: low
+        prompt:
+          static: { text: Follow the support handbook. }
+        compact: { soft_threshold: 70, hard_threshold: 90 }
+        approval:
+          policy: ask
+          tools: [read_file]
+```
+
+`RuntimeHost.AfterPropertiesSet` only binds parameters and shared dependencies, then calls `agent.Registry.Load`; it builds a Router in `RuntimeHost.Runtime`. Channels still consume a runtime unchanged. For single-agent `RuntimeHost`, `Request.AgentID` may be omitted; with multiple definitions it is required.
+
+Subagent/agent-to-agent collaboration (Eino `AgentTool`/DeepAgent) is a separate future capability; `Registry/Router` covers multiple independent agents. `Definition` currently covers the built-in middleware above; custom middleware ordering/hooks are still code-level via primitives/Factory extensions. The existing codeviewer demo uses the older direct ioc loop wiring and remains compatible; the new path is recommended for DB-driven and multi-agent runtimes.
+
 ## Session loading (`session`)
 
 Session loading follows the shape of Eino ADK's unreleased 0.10 session contract (inspected at `v0.10.0-alpha.35`): an append-only typed event log plus replay. eino-ioc implements the subset needed for message history:
@@ -401,6 +463,7 @@ The live terminal transcripts are in [`examples/codeviewer/transcripts/live-demo
 - Context usage is an estimate (`JSON bytes / 4` by default), not the provider tokenizer; dynamic prompts/compaction are threshold hints and can occasionally fire early/late. The compact flow assumes the model honors the forced `compact_context(handoff)` instruction at the hard threshold.
 - `compact_context` is internal by default via `eino.loop.internal_tools`; if you change `eino.compact.tool_name`, add that name to `internal_tools` so the internal tool events stay hidden.
 - HITL is blocking and in-process; it is not durable across restarts. Approval prompts must never be replaced by `ask_user_question`; the approval middleware is the only grant path.
+- `agent.Definition` covers built-in middleware; custom middleware/subagent orchestration still needs Go code. `Registry` is in-memory (no distributed registry/cache), and `RuntimeHost` currently loads definitions at startup; use `Registry.Load` from business code for DB refresh.
 - `session.JSONLStore` is single-process only (no cross-process lock or file locking). A crash can leave a partial trailing line; `LoadEvents` reports malformed lines with their line number for inspection/truncation. The session plugin implements only message / messages_replaced events, not upstream rollback, branching or other event kinds.
 - The middleware runs after initialization only; wrap models that are safe to substitute. Do not use it to change the `model.AgenticModel` interface.
 
